@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Compare Results - PQC TLS 1.3 Performance Study</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; background: #f5f7fb; color: #2c3e50; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+        .header { padding: 1rem 2rem; color: #fff; background: #23354d; box-shadow: 0 2px 8px rgba(27, 45, 70, 0.14); }
+        .header h1 { max-width: 1200px; margin: 0 auto; font-size: 1.25rem; font-weight: 700; }
+        .compare-container { max-width: 1200px; margin: 0 auto; padding: 2rem; }
+        .compare-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; margin-bottom: 1.5rem; }
+        .compare-heading h2 { margin: 0 0 0.45rem; color: #23354d; font-size: clamp(1.5rem, 3vw, 2rem); }
+        .compare-heading p { margin: 0; color: #718198; line-height: 1.5; }
+        .compare-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+        .compare-button {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 40px;
+            padding: 0.65rem 0.9rem;
+            border: 1px solid #d8e2f0;
+            border-radius: 9px;
+            color: #2857a1;
+            background: #fff;
+            font-size: 0.88rem;
+            font-weight: 700;
+            text-decoration: none;
+        }
+        .compare-button:hover { border-color: #b6c9eb; background: #f0f5ff; }
+        .compare-card { overflow: hidden; border: 1px solid #e3eaf3; border-radius: 14px; background: #fff; box-shadow: 0 8px 24px rgba(35, 53, 77, 0.06); }
+        .compare-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem 1.2rem; border-bottom: 1px solid #e8edf4; }
+        .compare-count { color: #64758c; font-size: 0.9rem; }
+        .compare-state { padding: 2.5rem 1rem; color: #718198; text-align: center; }
+        .compare-state.error { color: #a63c3c; }
+        .table-scroll { overflow-x: auto; }
+        table { width: 100%; border-collapse: collapse; min-width: 800px; }
+        th, td { padding: 0.9rem 1rem; border-bottom: 1px solid #edf1f6; text-align: left; white-space: nowrap; }
+        th { color: #64758c; background: #f8fafd; font-size: 0.76rem; letter-spacing: 0.06em; text-transform: uppercase; }
+        td { color: #35485f; font-size: 0.9rem; }
+        tbody tr:hover { background: #f8faff; }
+        .details-link { color: #2d62bc; font-weight: 700; text-decoration: none; }
+        .details-link:hover { text-decoration: underline; }
+        @media (max-width: 700px) {
+            .compare-container { padding: 1rem; }
+            .compare-heading { align-items: flex-start; flex-direction: column; }
+            .compare-toolbar { align-items: flex-start; flex-direction: column; }
+        }
+    </style>
+</head>
+<body>
+    <header class="header">
+        <h1>Compare benchmark results</h1>
+    </header>
+    {% include '_navigation.html' %}
+
+    <main class="compare-container">
+        <div class="compare-heading">
+            <div>
+                <h2>Configuration comparison</h2>
+                <p>Side-by-side performance summaries from the verified primary dataset, grouped by cryptographic configuration and network profile.</p>
+            </div>
+            <div class="compare-actions" aria-label="Export benchmark data">
+                <a class="compare-button" href="{{ url_for('export_json') }}">Export JSON</a>
+                <a class="compare-button" href="{{ url_for('export_excel') }}">Export Excel</a>
+            </div>
+        </div>
+        <section class="compare-card" aria-label="Benchmark comparison table">
+            <div class="compare-toolbar">
+                <strong>Verified primary dataset</strong>
+                <span class="compare-count" id="comparisonCount" aria-live="polite">Loading comparisons…</span>
+            </div>
+            <div id="comparisonState" class="compare-state" role="status">Loading benchmark data…</div>
+            <div class="table-scroll" id="comparisonTableWrap" hidden>
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Configuration</th>
+                            <th>Network profile</th>
+                            <th>Total runs</th>
+                            <th>Successful</th>
+                            <th>Failed</th>
+                            <th>Median (ms)</th>
+                            <th>Mean (ms)</th>
+                            <th>P95 (ms)</th>
+                            <th>Details</th>
+                        </tr>
+                    </thead>
+                    <tbody id="comparisonRows"></tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    <script>
+        const state = document.getElementById('comparisonState');
+        const tableWrap = document.getElementById('comparisonTableWrap');
+        const rows = document.getElementById('comparisonRows');
+        const count = document.getElementById('comparisonCount');
+        const configLabels = {
+            classical: 'Classical',
+            hybrid: 'Hybrid',
+            pure_pqc: 'Pure PQC',
+            code_based: 'HQC + SLH-DSA'
+        };
+        const profileLabels = {
+            clean_lan: 'Clean LAN',
+            normal_4g_wifi: 'Normal 4G / Wi-Fi',
+            congested_mobile: 'Congested Mobile'
+        };
+
+        function addCell(row, value) {
+            const cell = document.createElement('td');
+            cell.textContent = typeof value === 'number'
+                ? (Number.isInteger(value) ? value : value.toFixed(3))
+                : (value === null || value === undefined ? '—' : value);
+            row.appendChild(cell);
+        }
+
+        async function loadComparisons() {
+            try {
+                const response = await fetch('{{ url_for("api_compare") }}');
+                const data = await response.json();
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || 'Unable to load benchmark comparisons.');
+                }
+                if (!data.comparison.length) {
+                    count.textContent = 'No comparisons available';
+                    state.textContent = 'No benchmark CSV files are available for comparison yet.';
+                    return;
+                }
+
+                data.comparison.forEach(item => {
+                    const row = document.createElement('tr');
+                    addCell(row, configLabels[item.config] || item.config);
+                    addCell(row, profileLabels[item.profile] || item.profile);
+                    addCell(row, item.total_runs);
+                    addCell(row, item.successful);
+                    addCell(row, item.failed);
+                    addCell(row, item.median_latency_ms);
+                    addCell(row, item.mean_latency_ms);
+                    addCell(row, item.p95_latency_ms);
+                    const detailsCell = document.createElement('td');
+                    const link = document.createElement('a');
+                    link.className = 'details-link';
+                    link.href = '/details/' + encodeURIComponent(item.config) + '/' + encodeURIComponent(item.profile);
+                    link.textContent = 'View details';
+                    detailsCell.appendChild(link);
+                    row.appendChild(detailsCell);
+                    rows.appendChild(row);
+                });
+
+                count.textContent = data.comparison.length + ' groups · ' + data.total_runs + ' runs · ' + data.source_dataset;
+                state.hidden = true;
+                tableWrap.hidden = false;
+            } catch (error) {
+                state.classList.add('error');
+                state.textContent = error.message;
+                count.textContent = 'Comparison unavailable';
+            }
+        }
+
+        loadComparisons();
+    </script>
+</body>
+</html>

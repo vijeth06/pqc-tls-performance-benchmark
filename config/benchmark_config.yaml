@@ -1,0 +1,87 @@
+# Benchmark configuration for PQC TLS 1.3 Performance Study
+benchmark:
+  repetitions: 50
+  warmup_runs: 2
+  timeout_seconds: 300
+  tls_iterations_per_run: 1
+  
+  # Network profiles
+  network_profiles:
+    clean_lan:
+      name: "Clean LAN"
+      delay_ms: 0
+      loss_percent: 0
+      description: "Ideal network conditions"
+    normal_4g_wifi:
+      name: "Normal 4G/Wi-Fi"
+      delay_ms: 50
+      loss_percent: 1
+      description: "Ordinary mobile/wireless conditions"
+    congested_mobile:
+      name: "Congested Mobile"
+      delay_ms: 100
+      loss_percent: 3
+      description: "High latency and packet loss"
+
+  # Cryptographic configurations
+  crypto_configs:
+    classical:
+      name: "Classical"
+      kem: "X25519"
+      sig: "ECDSA"
+      sig_alg: "secp256r1"
+      kem_group: "X25519"
+      description: "Classical X25519 + ECDSA P-256 baseline"
+      
+    hybrid:
+      name: "Hybrid PQC"
+      kem: "X25519MLKEM768"
+      sig: "ML-DSA-65"
+      sig_alg: "mldsa65"
+      kem_group: "X25519MLKEM768"
+      description: "Hybrid X25519+ML-KEM-768 + ML-DSA-65"
+      
+    pure_pqc:
+      name: "Pure PQC"
+      kem: "ML-KEM-768"
+      sig: "ML-DSA-65"
+      sig_alg: "mldsa65"
+      kem_group: "mlkem768"
+      description: "Pure ML-KEM-768 + ML-DSA-65"
+      
+    code_based:
+      name: "Code-based PQC"
+      kem: "HQC"
+      sig: "SLH-DSA-SHA2-128f"
+      sig_alg: "slh-dsa-sha2-128f"
+      kem_group: "hqc1"
+      description: "HQC-KEM + SLH-DSA-SHA2-128f"
+
+  # OpenSSL paths
+  openssl:
+    binary: "/usr/local/ssl-3.5.0/bin/openssl"
+    lib_path: "/usr/local/ssl-3.5.0/lib64"
+    config_file: "/home/vijeth_b/pqc-tls-study/openssl/openssl_pqc.cnf"
+    provider_path: "/usr/local/ssl-3.5.0/lib64/ossl-modules"
+    
+  # Certificate paths
+  certificates:
+    root_dir: "/home/vijeth_b/pqc-tls-study/certificates/root"
+    intermediate_dir: "/home/vijeth_b/pqc-tls-study/certificates/intermediate"
+    server_dir: "/home/vijeth_b/pqc-tls-study/certificates/server"
+    
+  # Data storage
+  data:
+    raw_dir: "/home/vijeth_b/pqc-tls-study/data/raw"
+    processed_dir: "/home/vijeth_b/pqc-tls-study/data/processed"
+    summaries_dir: "/home/vijeth_b/pqc-tls-study/data/summaries"
+    
+  # Network interface
+  network:
+    interface: "eth0"
+    
+  # Packet capture
+  capture:
+    interface: "lo"
+    duration_seconds: 10
+    filter: "port 8443 or port 8444 or port 8445 or port 8446"

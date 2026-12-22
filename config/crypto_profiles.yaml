@@ -1,0 +1,124 @@
+# Cryptographic algorithm profiles for PQC TLS 1.3 study
+crypto_profiles:
+  classical:
+    name: "Classical X25519 + ECDSA"
+    description: "Conventional cryptographic baseline"
+    key_exchange:
+      algorithm: "X25519"
+      group: "X25519"
+      type: "ecdh"
+      provider: "default"
+    authentication:
+      algorithm: "ECDSA"
+      curve: "secp256r1"
+      oid: "1.2.840.10045.2.1"
+      provider: "default"
+    tls:
+      cipher_suite: "TLS_AES_256_GCM_SHA384"
+      version: "TLSv1.3"
+      groups: "X25519"
+    certificate:
+      ca_key_alg: "ec:secp256r1"
+      ca_sig_alg: "ecdsa-with-SHA256"
+      server_key_alg: "ec:secp256r1"
+      server_sig_alg: "ecdsa-with-SHA256"
+    expected_handshake_bytes: 1200
+    status: "standardized"
+    nist_level: "N/A"
+
+  hybrid:
+    name: "Hybrid X25519MLKEM768 + ML-DSA-65"
+    description: "Hybrid key exchange combining classical X25519 with post-quantum ML-KEM"
+    key_exchange:
+      algorithm: "X25519MLKEM768"
+      group: "X25519MLKEM768"
+      type: "hybrid_kem"
+      provider: "default"
+      classical_component: "X25519"
+      pqc_component: "ML-KEM-768"
+      nist_level: 3
+    authentication:
+      algorithm: "ML-DSA-65"
+      oid: "2.16.840.1.101.3.4.3.18"
+      provider: "default"
+      nist_level: 3
+    tls:
+      cipher_suite: "TLS_AES_256_GCM_SHA384"
+      version: "TLSv1.3"
+      groups: "X25519MLKEM768"
+    certificate:
+      ca_key_alg: "mldsa65"
+      ca_sig_alg: "ML-DSA-65"
+      server_key_alg: "mldsa65"
+      server_sig_alg: "ML-DSA-65"
+    expected_handshake_bytes: 10200
+    status: "nist_standardized"
+    nist_level: 3
+    notes: "FIPS 203 (ML-KEM) + FIPS 204 (ML-DSA)"
+
+  pure_pqc:
+    name: "Pure ML-KEM-768 + ML-DSA-65"
+    description: "Pure lattice-based post-quantum key exchange and authentication"
+    key_exchange:
+      algorithm: "ML-KEM-768"
+      group: "mlkem768"
+      type: "kem"
+      provider: "default"
+      nist_level: 3
+    authentication:
+      algorithm: "ML-DSA-65"
+      oid: "2.16.840.1.101.3.4.3.18"
+      provider: "default"
+      nist_level: 3
+    tls:
+      cipher_suite: "TLS_AES_256_GCM_SHA384"
+      version: "TLSv1.3"
+      groups: "mlkem768"
+    certificate:
+      ca_key_alg: "mldsa65"
+      ca_sig_alg: "ML-DSA-65"
+      server_key_alg: "mldsa65"
+      server_sig_alg: "ML-DSA-65"
+    expected_handshake_bytes: 9000
+    status: "nist_standardized"
+    nist_level: 3
+    notes: "FIPS 203 (ML-KEM) + FIPS 204 (ML-DSA)"
+
+  code_based:
+    name: "Code-based HQC + SLH-DSA"
+    description: "Code-based HQC-KEM with SLH-DSA authentication"
+    key_exchange:
+      algorithm: "HQC"
+      group: "hqc1"
+      type: "kem"
+      provider: "oqsprovider"
+      nist_level: 1
+      notes: "HQC-KEM backup KEM"
+    authentication:
+      algorithm: "SLH-DSA-SHA2-128f"
+      provider: "default"
+      nist_level: 1
+      notes: "FIPS 205 hash-based signature"
+    tls:
+      cipher_suite: "TLS_AES_256_GCM_SHA384"
+      version: "TLSv1.3"
+      groups: "hqc1"
+    certificate:
+      ca_key_alg: "slh-dsa-sha2-128f"
+      ca_sig_alg: "SLH-DSA-SHA2-128f"
+      server_key_alg: "slh-dsa-sha2-128f"
+      server_sig_alg: "SLH-DSA-SHA2-128f"
+    expected_handshake_bytes: 32000
+    status: "experimental"
+    nist_level: 1
+    notes: "NIST backup-standard configuration: HQC-KEM + SLH-DSA-SHA2-128f."
+
+# Algorithm availability matrix (for reference)
+algorithm_availability:
+  openssl_350_native:
+    kems: ["mlkem512", "mlkem768", "mlkem1024", "X25519MLKEM768", "X448MLKEM1024", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"]
+    signatures: ["mldsa44", "mldsa65", "mldsa87", "slh-dsa-sha2-128s", "slh-dsa-sha2-128f", "slh-dsa-sha2-192s", "slh-dsa-sha2-192f", "slh-dsa-sha2-256s", "slh-dsa-sha2-256f", "slh-dsa-shake-128s", "slh-dsa-shake-128f", "slh-dsa-shake-192s", "slh-dsa-shake-192f", "slh-dsa-shake-256s", "slh-dsa-shake-256f"]
+    tls_server_cert_support: ["mldsa44", "mldsa65", "mldsa87"]  # SLH-DSA not supported for server certs
+  oqsprovider:
+    kems: ["hqc1", "hqc3", "hqc5", "frodo640aes", "frodo976aes", "frodo1344aes", "bikel1", "bikel3", "bikel5"]
+    signatures: ["falcon512", "falcon1024", "falconpadded512", "falconpadded1024", "mayo1", "mayo2", "mayo3", "mayo5", "crossrsdp128balanced", "ov_is_pkc", "ov_ip_pkc", "snova1k", "snova3k", "snova5k", "mqom3cat1gf16fastct", "faest128f", "sdith3l1gf2fast", "sqisignp3243", "qruov1q31l10shake"]

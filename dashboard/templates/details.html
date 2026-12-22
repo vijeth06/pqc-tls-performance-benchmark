@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Details - {{ config }} / {{ profile }}</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f5f5f5; }
+        .header { background: #2c3e50; color: white; padding: 1rem 2rem; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        .header h1 { font-size: 1.5rem; font-weight: 600; }
+        .container { max-width: 1200px; margin: 0 auto; padding: 2rem; }
+        .nav { display: flex; gap: 1rem; margin-bottom: 2rem; }
+        .nav a { color: #3498db; text-decoration: none; padding: 0.5rem 1rem; border-radius: 4px; }
+        .nav a:hover { background: #ecf0f1; }
+        .card { background: white; border-radius: 8px; padding: 1.5rem; box-shadow: 0 1px 3px rgba(0,0,0,0.1); margin-bottom: 1.5rem; }
+        .card h2 { font-size: 1.1rem; margin-bottom: 1rem; color: #2c3e50; border-bottom: 2px solid #3498db; padding-bottom: 0.5rem; }
+        .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; }
+        .stat-item { background: #f8f9fa; padding: 1rem; border-radius: 8px; }
+        .stat-value { font-size: 1.5rem; font-weight: 700; color: #2c3e50; }
+        .stat-label { font-size: 0.85rem; color: #7f8c8d; text-transform: uppercase; }
+        table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+        th, td { padding: 0.5rem; text-align: left; border-bottom: 1px solid #eee; }
+        th { background: #f8f9fa; font-weight: 600; color: #2c3e50; }
+        .text-right { text-align: right; }
+        .success { color: #27ae60; }
+        .danger { color: #e74c3c; }
+        .badge { display: inline-block; padding: 0.2rem 0.6rem; border-radius: 20px; font-size: 0.75rem; font-weight: 500; }
+        .badge-success { background: #d4edda; color: #155724; }
+        .badge-danger { background: #f8d7da; color: #721c24; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>🔍 Details: {{ config }} / {{ profile }}</h1>
+    </div>
+    {% include '_navigation.html' %}
+    
+    <div class="container">
+        {% if stat %}
+        <div class="card">
+            <h2>📊 Summary Statistics</h2>
+            <div class="stat-grid">
+                <div class="stat-item">
+                    <div class="stat-value">{{ stat.n_total }}</div>
+                    <div class="stat-label">Total Runs</div>
+                </div>
+                <div class="stat-item">
+                    <div class="stat-value success">{{ stat.n_success }}</div>
+                    <div class="stat-label">Successful</div>
+                </div>
+                <div class="stat-item">
+                    <div class="stat-value danger">{{ stat.n_failed }}</div>
+                    <div class="stat-label">Failed</div>
+                </div>
+                <div class="stat-item">
+                    <div class="stat-value">{{ (stat.success_rate * 100)|round(1) }}%</div>
+                    <div class="stat-label">Success Rate</div>
+                </div>
+                <div class="stat-item">
+                    <div class="stat-value">{{ stat.median_latency_ms or 'N/A' }} ms</div>
+                    <div class="stat-label">Median Latency</div>
+                </div>
+                <div class="stat-item">
+                    <div class="stat-value">{{ stat.p95_latency_ms or 'N/A' }} ms</div>
+                    <div class="stat-label">P95 Latency</div>
+                </div>
+                <div class="stat-item">
+                    <div class="stat-value">{{ stat.mean_latency_ms or 'N/A' }} ms</div>
+                    <div class="stat-label">Mean Latency</div>
+                </div>
+                <div class="stat-item">
+                    <div class="stat-value">{{ stat.stdev_latency_ms or 'N/A' }} ms</div>
+                    <div class="stat-label">Std Dev</div>
+                </div>
+            </div>
+        </div>
+        {% endif %}
+        
+        <div class="card">
+            <h2>📋 Individual Runs <small style="font-size: 0.75rem; font-weight: 400; color: #7f8c8d;">{{ dataset_name }}</small></h2>
+            {% if runs %}
+            <table>
+                <thead>
+                    <tr>
+                        <th>Run ID</th>
+                        <th>Timestamp</th>
+                        <th>Status</th>
+                        <th class="text-right">Latency (ms)</th>
+                        <th class="text-right">Packets</th>
+                        <th class="text-right">Retransmissions</th>
+                        <th class="text-right">Volume (bytes)</th>
+                        <th>Error</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in runs %}
+                    <tr>
+                        <td>{{ r.run_id }}</td>
+                        <td>{{ r.timestamp[:19].replace('T', ' ') }}</td>
+                        <td>
+                            {% if r.status == 'success' %}
+                            <span class="badge badge-success">Success</span>
+                            {% else %}
+                            <span class="badge badge-danger">Failed</span>
+                            {% endif %}
+                        </td>
+                        <td class="text-right">{{ r.handshake_latency_ms or 'N/A' }}</td>
+                        <td class="text-right">{{ r.packet_count }}</td>
+                        <td class="text-right">{{ r.retransmissions }}</td>
+                        <td class="text-right">{{ r.packet_volume_bytes }}</td>
+                        <td style="max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{ r.error_message or '-' }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% else %}
+            <p style="color: #7f8c8d;">No runs found for this configuration/profile combination.</p>
+            {% endif %}
+        </div>
+    </div>
+</body>
+</html>

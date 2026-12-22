@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PQC TLS 1.3 Performance Study Dashboard</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f5f5f5; }
+        .header { background: #2c3e50; color: white; padding: 1rem 2rem; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        .header h1 { font-size: 1.5rem; font-weight: 600; }
+        .container { max-width: 1200px; margin: 0 auto; padding: 2rem; }
+        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; margin-bottom: 2rem; }
+        .card { background: white; border-radius: 8px; padding: 1.5rem; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .card h2 { font-size: 1.1rem; margin-bottom: 1rem; color: #2c3e50; border-bottom: 2px solid #3498db; padding-bottom: 0.5rem; }
+        .btn { padding: 0.75rem 1.5rem; border: none; border-radius: 4px; cursor: pointer; font-size: 0.9rem; font-weight: 500; transition: all 0.2s; }
+        .btn-primary { background: #3498db; color: white; }
+        .btn-primary:hover { background: #2980b9; }
+        .btn-success { background: #27ae60; color: white; }
+        .btn-success:hover { background: #229954; }
+        .btn-danger { background: #e74c3c; color: white; }
+        .btn-danger:hover { background: #c0392b; }
+        .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+        .form-group { margin-bottom: 1rem; }
+        .form-group label { display: block; margin-bottom: 0.5rem; font-weight: 500; }
+        .form-group select, .form-group input { width: 100%; padding: 0.5rem; border: 1px solid #ddd; border-radius: 4px; font-size: 0.9rem; }
+        .status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1rem; margin: 1rem 0; }
+        .status-item { background: white; padding: 1rem; border-radius: 8px; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .status-value { font-size: 2rem; font-weight: 700; color: #2c3e50; }
+        .status-label { font-size: 0.85rem; color: #7f8c8d; text-transform: uppercase; }
+        .success { color: #27ae60; }
+        .warning { color: #f39c12; }
+        .danger { color: #e74c3c; }
+        .info { color: #3498db; }
+        .config-list, .profile-list { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+        .config-badge, .profile-badge { background: #ecf0f1; padding: 0.4rem 0.8rem; border-radius: 20px; font-size: 0.85rem; cursor: pointer; transition: all 0.2s; }
+        .config-badge:hover, .profile-badge:hover { background: #3498db; color: white; }
+        .config-badge.selected, .profile-badge.selected { background: #3498db; color: white; }
+        .progress-bar { height: 8px; background: #ecf0f1; border-radius: 4px; overflow: hidden; margin: 1rem 0; }
+        .progress-fill { height: 100%; background: #3498db; border-radius: 4px; transition: width 0.3s; }
+        .error-list { max-height: 200px; overflow-y: auto; font-size: 0.85rem; }
+        .error-item { color: #e74c3c; padding: 0.5rem; border-bottom: 1px solid #f5f5f5; }
+        .section { margin-bottom: 2rem; }
+        .btn-group { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>🔬 PQC TLS 1.3 Performance Study Dashboard</h1>
+    </div>
+    {% include '_navigation.html' %}
+    
+    <div class="container">
+        <!-- Benchmark State -->
+        <div class="card">
+            <h2>📊 Benchmark Status</h2>
+            <div class="status-grid">
+                <div class="status-item">
+                    <div class="status-value" id="totalRuns">0</div>
+                    <div class="status-label">Total Runs</div>
+                </div>
+                <div class="status-item">
+                    <div class="status-value success" id="successfulRuns">0</div>
+                    <div class="status-label">Successful</div>
+                </div>
+                <div class="status-item">
+                    <div class="status-value danger" id="failedRuns">0</div>
+                    <div class="status-label">Failed</div>
+                </div>
+                <div class="status-item">
+                    <div class="status-value info" id="currentRun">0</div>
+                    <div class="status-label">Current Run</div>
+                </div>
+            </div>
+            
+            <div class="progress-bar">
+                <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+            </div>
+            
+            <div id="currentTest" style="font-size: 0.9rem; color: #7f8c8d;">
+                <span id="currentConfig">-</span> / <span id="currentProfile">-</span> / Rep <span id="currentRep">-</span>
+            </div>
+            
+            {% if state.errors %}
+            <div class="error-list" style="margin-top: 1rem;">
+                {% for error in state.errors %}
+                <div class="error-item">{{ error }}</div>
+                {% endfor %}
+            </div>
+            {% endif %}
+        </div>
+        
+        <!-- Configuration Selection -->
+        <div class="card" id="benchmark-controls">
+            <h2>⚙️ Benchmark Configuration</h2>
+            
+            <div class="form-group">
+                <label>Cryptographic Configuration</label>
+                <div class="config-list" id="configList">
+                    {% for key, config in crypto_configs.items() %}
+                    <span class="config-badge" data-config="{{ key }}" onclick="selectConfig('{{ key }}')">{{ config.name }}</span>
+                    {% endfor %}
+                </div>
+                <input type="hidden" id="selectedConfig" name="config">
+                <small style="color: #7f8c8d;">Click to select. Leave empty for all configurations.</small>
+            </div>
+            
+            <div class="form-group">
+                <label>Network Profile</label>
+                <div class="profile-list" id="profileList">
+                    {% for key, profile in network_profiles.items() %}
+                    <span class="profile-badge" data-profile="{{ key }}" onclick="selectProfile('{{ key }}')">{{ profile.name }}</span>
+                    {% endfor %}
+                </div>
+                <input type="hidden" id="selectedProfile" name="profile">
+                <small style="color: #7f8c8d;">Click to select. Leave empty for all profiles.</small>
+            </div>
+            
+            <div class="form-group">
+                <label>Repetitions per Test Case (full experiment)</label>
+                <input type="number" id="repetitions" name="repetitions" value="50" readonly>
+            </div>
+            <div class="form-group">
+                <label for="packetLoss">Packet-loss override</label>
+                <input type="range" id="packetLoss" name="packet_loss" value="-1" min="-1" max="10" step="1"
+                       oninput="updatePacketLossLabel()">
+                <span id="packetLossValue">Use profile setting</span>
+            </div>
+            
+            <div class="btn-group">
+                <button class="btn btn-success" onclick="startBenchmark(false)" id="startBtn">
+                    ▶ Run Selected Case
+                </button>
+                <button class="btn btn-primary" onclick="startBenchmark(true)" id="startFullBtn">
+                    ▶▶ Start Full Experiment (600 runs)
+                </button>
+                <button class="btn btn-danger" onclick="stopBenchmark()" id="stopBtn" disabled>
+                    ■ Stop
+                </button>
+            </div>
+        </div>
+        
+        <!-- Quick Stats -->
+        <div class="card">
+            <h2>📈 Quick Statistics (Latest Results)</h2>
+            <div id="quickStats">Loading...</div>
+        </div>
+    </div>
+    
+    <script>
+        let selectedConfig = '';
+        let selectedProfile = '';
+
+        function updatePacketLossLabel() {
+            const value = parseInt(document.getElementById('packetLoss').value);
+            document.getElementById('packetLossValue').textContent =
+                value < 0 ? 'Use profile setting' : value + '%';
+        }
+        
+        function selectConfig(config) {
+            selectedConfig = config === selectedConfig ? '' : config;
+            document.getElementById('selectedConfig').value = selectedConfig;
+            document.querySelectorAll('.config-badge').forEach(b => {
+                b.classList.toggle('selected', b.dataset.config === selectedConfig);
+            });
+        }
+        
+        function selectProfile(profile) {
+            selectedProfile = profile === selectedProfile ? '' : profile;
+            document.getElementById('selectedProfile').value = selectedProfile;
+            document.querySelectorAll('.profile-badge').forEach(b => {
+                b.classList.toggle('selected', b.dataset.profile === selectedProfile);
+            });
+        }
+        
+        function startBenchmark(fullExperiment) {
+            const config = document.getElementById('selectedConfig').value;
+            const profile = document.getElementById('selectedProfile').value;
+            const repetitions = parseInt(document.getElementById('repetitions').value);
+            const packetLoss = parseInt(document.getElementById('packetLoss').value);
+            
+            if (!fullExperiment && (!config || !profile)) {
+                alert('Select one cryptographic configuration and one network profile.');
+                return;
+            }
+
+            if (fullExperiment) {
+                if (!confirm('This will run 600 benchmark tests (4 configs × 3 profiles × 50 reps). This may take several hours. Continue?')) {
+                    return;
+                }
+            }
+            
+            fetch('/api/start_benchmark', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    config: config || null,
+                    profile: profile || null,
+                    repetitions: repetitions,
+                    packet_loss: packetLoss,
+                    full_experiment: fullExperiment
+                })
+            })
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) {
+                alert('Benchmark started. Dataset: ' + data.dataset_id);
+                    document.getElementById('startBtn').disabled = true;
+                    document.getElementById('startFullBtn').disabled = true;
+                    document.getElementById('stopBtn').disabled = false;
+                } else {
+                    alert('Error: ' + data.error);
+                }
+            });
+        }
+        
+        function stopBenchmark() {
+            fetch('/api/stop_benchmark', { method: 'POST' })
+                .then(r => r.json())
+                .then(data => {
+                    if (data.success) {
+                        document.getElementById('startBtn').disabled = false;
+                        document.getElementById('startFullBtn').disabled = false;
+                        document.getElementById('stopBtn').disabled = true;
+                    }
+                });
+        }
+        
+        // Poll state every 2 seconds
+        function pollState() {
+            fetch('/api/state')
+                .then(r => r.json())
+                .then(state => {
+                    document.getElementById('totalRuns').textContent = state.total_runs;
+                    document.getElementById('successfulRuns').textContent = state.successful;
+                    document.getElementById('failedRuns').textContent = state.failed;
+                    document.getElementById('currentRun').textContent = state.current_run;
+                    
+                    const progress = state.total_runs > 0 ? (state.current_run / state.total_runs * 100) : 0;
+                    document.getElementById('progressFill').style.width = progress + '%';
+                    
+                    document.getElementById('currentConfig').textContent = state.current_config || '-';
+                    document.getElementById('currentProfile').textContent = state.current_profile || '-';
+                    document.getElementById('currentRep').textContent = state.current_repetition || '-';
+                    
+                    if (state.running) {
+                        document.getElementById('startBtn').disabled = true;
+                        document.getElementById('startFullBtn').disabled = true;
+                        document.getElementById('stopBtn').disabled = false;
+                    } else {
+                        document.getElementById('startBtn').disabled = false;
+                        document.getElementById('startFullBtn').disabled = false;
+                        document.getElementById('stopBtn').disabled = true;
+                    }
+                });
+        }
+        
+        function loadQuickStats() {
+            fetch('/api/results')
+                .then(r => r.json())
+                .then(stats => {
+                    const container = document.getElementById('quickStats');
+                    if (stats.length === 0) {
+                        container.innerHTML = '<p style="color: #7f8c8d;">No results yet. Run a benchmark to see statistics.</p>';
+                        return;
+                    }
+                    
+                    let html = '<table style="width: 100%; border-collapse: collapse; font-size: 0.85rem;">';
+                    html += '<tr style="background: #f8f9fa;"><th style="padding: 0.5rem; text-align: left; border-bottom: 2px solid #dee2e6;">Config</th><th style="padding: 0.5rem; text-align: left; border-bottom: 2px solid #dee2e6;">Profile</th><th style="padding: 0.5rem; text-align: right; border-bottom: 2px solid #dee2e6;">Runs</th><th style="padding: 0.5rem; text-align: right; border-bottom: 2px solid #dee2e6;">Success %</th><th style="padding: 0.5rem; text-align: right; border-bottom: 2px solid #dee2e6;">Median (ms)</th><th style="padding: 0.5rem; text-align: right; border-bottom: 2px solid #dee2e6;">P95 (ms)</th></tr>';
+                    
+                    stats.forEach(s => {
+                        html += `<tr><td style="padding: 0.5rem; border-bottom: 1px solid #eee;">${s.config}</td><td style="padding: 0.5rem; border-bottom: 1px solid #eee;">${s.profile}</td><td style="padding: 0.5rem; text-align: right; border-bottom: 1px solid #eee;">${s.n_total}</td><td style="padding: 0.5rem; text-align: right; border-bottom: 1px solid #eee;">${(s.success_rate * 100).toFixed(1)}%</td><td style="padding: 0.5rem; text-align: right; border-bottom: 1px solid #eee;">${s.median_latency_ms || 'N/A'}</td><td style="padding: 0.5rem; text-align: right; border-bottom: 1px solid #eee;">${s.p95_latency_ms || 'N/A'}</td></tr>`;
+                    });
+                    html += '</table>';
+                    container.innerHTML = html;
+                });
+        }
+        
+        // Initial load
+        pollState();
+        loadQuickStats();
+        
+        // Poll every 2 seconds
+        setInterval(pollState, 2000);
+        setInterval(loadQuickStats, 10000);
+    </script>
+</body>
+</html>

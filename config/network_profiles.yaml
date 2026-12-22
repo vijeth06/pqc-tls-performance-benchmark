@@ -1,0 +1,73 @@
+# Network impairment profiles for PQC TLS 1.3 study
+network_profiles:
+  clean_lan:
+    id: "clean_lan"
+    name: "Clean LAN"
+    description: "Ideal network conditions - no loss, no added latency"
+    delay_ms: 0
+    loss_percent: 0
+    jitter_ms: 0
+    correlation_percent: 0
+    reorder_percent: 0
+    duplicate_percent: 0
+    limit_packets: 1000
+    enabled: true
+
+  normal_4g_wifi:
+    id: "normal_4g_wifi"
+    name: "Normal 4G/Wi-Fi"
+    description: "Typical mobile or wireless network conditions"
+    delay_ms: 50
+    loss_percent: 1
+    jitter_ms: 10
+    correlation_percent: 25
+    reorder_percent: 0
+    duplicate_percent: 0
+    limit_packets: 1000
+    enabled: true
+
+  congested_mobile:
+    id: "congested_mobile"
+    name: "Congested Mobile Network"
+    description: "High latency and packet loss conditions"
+    delay_ms: 100
+    loss_percent: 3
+    jitter_ms: 20
+    correlation_percent: 25
+    reorder_percent: 0
+    duplicate_percent: 0
+    limit_packets: 1000
+    enabled: true
+
+# Network interface configuration
+network_interface:
+  # Primary interface for netem (auto-detected if not specified)
+  primary_interface: "eth0"
+  # Loopback interface for local testing
+  loopback_interface: "lo"
+  # Fallback interfaces to try
+  fallback_interfaces: ["eth0", "ens33", "enp0s3", "wlan0"]
+
+# Traffic control commands
+tc_commands:
+  # Add netem qdisc
+  add_root: "tc qdisc add dev {interface} root netem delay {delay_ms}ms loss {loss_percent}% limit {limit_packets}"
+  # Change existing qdisc
+  change_root: "tc qdisc change dev {interface} root netem delay {delay_ms}ms loss {loss_percent}% limit {limit_packets}"
+  # Show current qdisc
+  show: "tc qdisc show dev {interface}"
+  # Delete qdisc
+  delete_root: "tc qdisc del dev {interface} root"
+  # Add netem with jitter and correlation
+  add_detailed: "tc qdisc add dev {interface} root netem delay {delay_ms}ms {jitter_ms}ms {correlation_percent}% loss {loss_percent}% {reorder_percent}% {duplicate_percent}% limit {limit_packets}"
+
+# Verification commands
+verification:
+  # Ping test to verify delay
+  ping_command: "ping -c 5 127.0.0.1"
+  ping_timeout: 10
+  expected_rtt_increase_ms: 2  # Per hop (round trip adds 2x)
+  
+# Cleanup
+cleanup_on_exit: true
+force_cleanup: true

@@ -1,0 +1,270 @@
+"""
+Pytest test suite for PQC TLS 1.3 Performance Study benchmark runner.
+Covers benchmark runner logic, CSV data integrity, and fixtures.
+"""
+
+import csv
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Dict, List
+
+import pytest
+
+from benchmark.single_test_runner import (
+    PROJECT_ROOT,
+    CONFIG_DIR,
+    RAW_DIR,
+    load_config,
+    get_cert_paths,
+    get_certificate_chain_size,
+    run_single_test,
+    save_result,
+    _analyze_pcap,
+)
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def tmp_project_root(tmp_path: Path) -> Path:
+    """Provide an isolated project root for tests."""
+    root = tmp_path / "pqc-tls-study"
+    (root / "config").mkdir(parents=True)
+    (root / "data" / "raw").mkdir(parents=True)
+    (root / "data" / "processed").mkdir(parents=True)
+    (root / "data" / "summaries").mkdir(parents=True)
+    (root / "certificates" / "root" / "classical").mkdir(parents=True)
+    (root / "certificates" / "server" / "classical").mkdir(parents=True)
+    (root / "openssl").mkdir(parents=True)
+    return root
+
+
+@pytest.fixture
+def crypto_config(tmp_project_root: Path) -> Dict:
+    """Write and return a minimal crypto_profiles.yaml."""
+    data = {
+        "crypto_profiles": {
+            "classical": {
+                "name": "Classical X25519 + ECDSA",
+                "key_exchange": {"algorithm": "X25519", "group": "X25519"},
+                "authentication": {"algorithm": "ECDSA"},
+                "tls": {"groups": "X25519"},
+            }
+        }
+    }
+    path = tmp_project_root / "config" / "crypto_profiles.yaml"
+    import yaml
+    with open(path, "w") as f:
+        yaml.safe_dump(data, f)
+    return data
+
+
+@pytest.fixture
+def network_config(tmp_project_root: Path) -> Dict:
+    """Write and return a minimal network_profiles.yaml."""
+    data = {
+        "network_profiles": {
+            "clean_lan": {"name": "Clean LAN", "delay_ms": 0, "loss_percent": 0},
+            "normal_4g_wifi": {"name": "Normal 4G/Wi-Fi", "delay_ms": 50, "loss_percent": 1},
+            "congested_mobile": {"name": "Congested Mobile", "delay_ms": 100, "loss_percent": 3},
+        }
+    }
+    path = tmp_project_root / "config" / "network_profiles.yaml"
+    import yaml
+    with open(path, "w") as f:
+        yaml.safe_dump(data, f)
+    return data
+
+
+@pytest.fixture
+def benchmark_config(tmp_project_root: Path) -> Dict:
+    """Write and return a minimal benchmark_config.yaml."""
+    data = {"benchmark": {"repetitions": 3}}
+    path = tmp_project_root / "config" / "benchmark_config.yaml"
+    import yaml
+    with open(path, "w") as f:
+        yaml.safe_dump(data, f)
+    return data
+
+
+@pytest.fixture
+def openssl_conf(tmp_project_root: Path) -> Path:
+    """Create an empty OpenSSL config file placeholder."""
+    p = tmp_project_root / "openssl" / "openssl_pqc.cnf"
+    p.write_text("")
+    return p
+
+
+# ---------------------------------------------------------------------------
+# Config loading tests
+# ---------------------------------------------------------------------------
+
+def test_load_config_returns_dict(tmp_project_root: Path, crypto_config: Dict) -> None:
+    path = tmp_project_root / "config" / "crypto_profiles.yaml"
+    loaded = load_config(str(path))
+    assert isinstance(loaded, dict)
+    assert "crypto_profiles" in loaded
+
+
+def test_get_cert_paths_structure(tmp_project_root: Path) -> None:
+    paths = get_cert_paths("classical", tmp_project_root / "certificates")
+    assert "server_cert" in paths
+    assert "server_chain" in paths
+    assert "server_key" in paths
+    assert "ca_cert" in paths
+    assert paths["server_cert"].endswith("server.crt")
+    server_chain = Path(paths["server_chain"])
+    assert server_chain.name == "ca.crt"
+    assert server_chain.parent.parent.name == "intermediate"
+
+
+def test_get_certificate_chain_size_returns_int(tmp_project_root: Path) -> None:
+    # No cert files exist -> size should be 0
+    size = get_certificate_chain_size("classical", tmp_project_root / "certificates")
+    assert isinstance(size, int)
+    assert size == 0
+
+
+# ---------------------------------------------------------------------------
+# PCAP analysis tests
+# ---------------------------------------------------------------------------
+
+def test_analyze_pcap_missing_file_raises(tmp_path: Path) -> None:
+    missing = tmp_path / "does_not_exist.pcap"
+    with pytest.raises(FileNotFoundError, match="PCAP capture is missing"):
+        _analyze_pcap(str(missing))
+
+
+def test_analyze_pcap_uses_captured_frame_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capture = tmp_path / "capture.pcap"
+    capture.write_bytes(b"test-pcap")
+    commands = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(
+            command, 0, stdout="1\t100\t\n2\t80\t1\n", stderr=""
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    result = _analyze_pcap(str(capture))
+
+    assert result == {
+        "packet_count": 2,
+        "tcp_segments": 2,
+        "retransmissions": 1,
+        "packet_volume_bytes": 180,
+    }
+    assert "-e" in commands[0]
+    assert "frame.len" in commands[0]
+
+
+# ---------------------------------------------------------------------------
+# CSV data integrity tests
+# ---------------------------------------------------------------------------
+
+def _write_csv(path: Path, rows: List[Dict[str, str]]) -> None:
+    if not rows:
+        return
+    fieldnames = list(rows[0].keys())
+    with open(path, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow(row)
+
+
+def test_csv_no_duplicate_run_ids(tmp_path: Path) -> None:
+    """CSV data integrity: no duplicate run_ids allowed."""
+    csv_path = tmp_path / "benchmark_results.csv"
+    rows = [
+        {"run_id": "classical_clean_lan_rep001", "status": "success", "handshake_latency_ms": "13.66"},
+        {"run_id": "classical_clean_lan_rep002", "status": "success", "handshake_latency_ms": "13.70"},
+        {"run_id": "hybrid_clean_lan_rep001", "status": "success", "handshake_latency_ms": "13.83"},
+    ]
+    _write_csv(csv_path, rows)
+
+    with open(csv_path, "r") as f:
+        reader = csv.DictReader(f)
+        run_ids = [r["run_id"] for r in reader]
+
+    assert len(run_ids) == len(set(run_ids)), f"Duplicate run_ids found: {run_ids}"
+
+
+def test_csv_duplicate_detected(tmp_path: Path) -> None:
+    """Test that duplicate run_ids are correctly detected."""
+    csv_path = tmp_path / "benchmark_results.csv"
+    rows = [
+        {"run_id": "classical_clean_lan_rep001", "status": "success", "handshake_latency_ms": "13.66"},
+        {"run_id": "classical_clean_lan_rep001", "status": "success", "handshake_latency_ms": "13.70"},
+    ]
+    _write_csv(csv_path, rows)
+
+    with open(csv_path, "r") as f:
+        reader = csv.DictReader(f)
+        run_ids = [r["run_id"] for r in reader]
+
+    assert len(run_ids) != len(set(run_ids)), "Expected duplicate run_ids"
+
+
+# ---------------------------------------------------------------------------
+# Benchmark runner logic tests
+# ---------------------------------------------------------------------------
+
+def test_run_single_test_returns_dict_with_expected_keys(tmp_project_root: Path,
+                                                         crypto_config: Dict,
+                                                         network_config: Dict,
+                                                         openssl_conf: Path,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """run_single_test returns a dict with all expected keys."""
+    import benchmark.single_test_runner as runner_mod
+
+    monkeypatch.setattr(runner_mod, "PROJECT_ROOT", tmp_project_root)
+    monkeypatch.setattr(runner_mod, "CONFIG_DIR", tmp_project_root / "config")
+    monkeypatch.setattr(runner_mod, "RAW_DIR", tmp_project_root / "data" / "raw")
+
+    result = run_single_test("classical", "clean_lan", 1, 8443)
+    expected_keys = {
+        "run_id", "timestamp", "config_name", "kem_algorithm", "sig_algorithm",
+        "network_profile", "configured_delay_ms", "configured_loss_percent",
+        "handshake_latency_ms", "total_time_ms", "packet_count", "tcp_segments",
+        "retransmissions", "packet_volume_bytes", "certificate_chain_size_bytes",
+        "openssl_binary", "negotiated_tls_group", "negotiated_signature",
+        "status", "error_message", "pcap_file",
+    }
+    assert set(result.keys()) == expected_keys
+    assert result["run_id"] == "classical_clean_lan_rep001"
+    assert result["status"] in ("success", "failed")
+
+
+def test_save_result_creates_csv_with_header(tmp_path: Path) -> None:
+    csv_path = tmp_path / "results.csv"
+    result = {
+        "run_id": "test_rep001",
+        "status": "success",
+        "handshake_latency_ms": 10.5,
+    }
+    save_result(result, csv_path)
+    assert csv_path.exists()
+    with open(csv_path, "r") as f:
+        reader = csv.DictReader(f)
+        rows = list(reader)
+    assert len(rows) == 1
+    assert rows[0]["run_id"] == "test_rep001"
+
+
+def test_config4_requires_hqc_and_slhdsa() -> None:
+    project_root = Path(__file__).resolve().parent.parent
+    import yaml
+    with open(project_root / "config" / "crypto_profiles.yaml", "r") as f:
+        data = yaml.safe_load(f)
+    code_based = data["crypto_profiles"]["code_based"]
+    assert code_based["key_exchange"]["algorithm"] == "HQC"
+    assert code_based["authentication"]["algorithm"] == "SLH-DSA-SHA2-128f"

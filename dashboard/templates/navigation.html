@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Navigate the PQC TLS benchmark, results, comparisons, details, and exports.">
+    <title>Explore - PQC TLS 1.3 Performance Study</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: #f3f6fb;
+            color: #26364a;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        }
+        .header {
+            padding: 1rem 2rem;
+            color: #fff;
+            background: #23354d;
+            box-shadow: 0 2px 8px rgba(27, 45, 70, 0.14);
+        }
+        .header h1 { max-width: 1200px; margin: 0 auto; font-size: 1.25rem; font-weight: 700; }
+        .explore-container { max-width: 1200px; margin: 0 auto; padding: 2rem; }
+        .explore-hero {
+            position: relative;
+            overflow: hidden;
+            padding: clamp(2rem, 5vw, 4rem);
+            border-radius: 24px;
+            color: #fff;
+            background: linear-gradient(120deg, #1d3557 0%, #285caa 62%, #438be0 100%);
+            box-shadow: 0 18px 42px rgba(35, 75, 135, 0.2);
+        }
+        .explore-hero::after {
+            position: absolute;
+            top: -110px;
+            right: -40px;
+            width: 330px;
+            height: 330px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            border-radius: 50%;
+            box-shadow: 0 0 0 36px rgba(255, 255, 255, 0.05), 0 0 0 72px rgba(255, 255, 255, 0.04);
+            content: "";
+        }
+        .hero-content { position: relative; z-index: 1; max-width: 720px; }
+        .eyebrow {
+            margin: 0 0 0.8rem;
+            color: #c6dcff;
+            font-size: 0.78rem;
+            font-weight: 800;
+            letter-spacing: 0.14em;
+            text-transform: uppercase;
+        }
+        h1 { margin: 0; font-size: clamp(2rem, 4vw, 3.2rem); line-height: 1.1; }
+        .hero-copy { max-width: 620px; margin: 1rem 0 1.5rem; color: #e3edff; line-height: 1.65; }
+        .hero-link, .card-link {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 44px;
+            padding: 0.7rem 1rem;
+            border-radius: 10px;
+            font-weight: 750;
+            text-decoration: none;
+            transition: transform 0.18s ease, box-shadow 0.18s ease;
+        }
+        .hero-link { color: #214d91; background: #fff; }
+        .hero-link:hover, .card-link:hover { transform: translateY(-2px); box-shadow: 0 8px 18px rgba(25, 50, 90, 0.14); }
+        .section-heading { display: flex; align-items: end; justify-content: space-between; gap: 1rem; margin: 2.5rem 0 1rem; }
+        .section-heading h2 { margin: 0; color: #23354d; font-size: 1.35rem; }
+        .section-heading p { margin: 0; color: #74839a; font-size: 0.92rem; }
+        .feature-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
+        .feature-card {
+            display: flex;
+            min-height: 215px;
+            flex-direction: column;
+            align-items: flex-start;
+            padding: 1.4rem;
+            border: 1px solid #e4eaf2;
+            border-radius: 16px;
+            background: #fff;
+            box-shadow: 0 6px 20px rgba(35, 53, 77, 0.05);
+        }
+        .feature-icon {
+            display: grid;
+            width: 42px;
+            height: 42px;
+            place-items: center;
+            margin-bottom: 1rem;
+            border-radius: 12px;
+            color: #2456b8;
+            background: #eaf1ff;
+            font-size: 1.1rem;
+            font-weight: 800;
+        }
+        .feature-card h3 { margin: 0 0 0.55rem; color: #23354d; font-size: 1.05rem; }
+        .feature-card p { margin: 0 0 1.2rem; color: #6b7b90; font-size: 0.92rem; line-height: 1.55; }
+        .card-link { min-height: 38px; margin-top: auto; padding: 0.55rem 0.8rem; color: #2456b8; background: #edf3ff; font-size: 0.88rem; }
+        .details-panel {
+            padding: 1.4rem;
+            border: 1px solid #e4eaf2;
+            border-radius: 16px;
+            background: #fff;
+            box-shadow: 0 6px 20px rgba(35, 53, 77, 0.05);
+        }
+        .details-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.6rem; }
+        .detail-link {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.75rem;
+            padding: 0.8rem 0.9rem;
+            border: 1px solid #e8edf4;
+            border-radius: 10px;
+            color: #38516f;
+            background: #fbfcfe;
+            font-size: 0.88rem;
+            text-decoration: none;
+        }
+        .detail-link:hover { border-color: #b7ccf5; color: #2456b8; background: #f2f6ff; }
+        .detail-arrow { color: #7d91ac; font-weight: 800; }
+        .export-links { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 1rem; }
+        .export-links .card-link { border: 1px solid #dce5f2; background: #fff; }
+        @media (max-width: 850px) {
+            .feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .details-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 560px) {
+            .explore-container { padding: 1rem; }
+            .feature-grid, .details-list { grid-template-columns: 1fr; }
+            .section-heading { align-items: flex-start; flex-direction: column; }
+        }
+    </style>
+</head>
+<body>
+    <header class="header">
+        <h1>Explore the study</h1>
+    </header>
+    {% include '_navigation.html' %}
+
+    <main class="explore-container">
+        <section class="explore-hero" aria-labelledby="explore-title">
+            <div class="hero-content">
+                <p class="eyebrow">PQC TLS 1.3 Performance Study</p>
+                <h1 id="explore-title">Your research workspace, all in one place.</h1>
+                <p class="hero-copy">
+                    Launch and monitor benchmark runs, review verified measurements,
+                    compare datasets, and open detailed configuration results.
+                </p>
+                <a class="hero-link" href="{{ url_for('index') }}#benchmark-controls">Open benchmark dashboard</a>
+            </div>
+        </section>
+
+        <div class="section-heading">
+            <h2>Application areas</h2>
+            <p>Choose a workspace to continue.</p>
+        </div>
+        <section class="feature-grid" aria-label="Application features">
+            <article class="feature-card">
+                <div class="feature-icon" aria-hidden="true">01</div>
+                <h3>Run &amp; monitor</h3>
+                <p>Select a cryptographic model and network profile, then watch benchmark progress.</p>
+                <a class="card-link" href="{{ url_for('index') }}#benchmark-controls">Open dashboard</a>
+            </article>
+            <article class="feature-card">
+                <div class="feature-icon" aria-hidden="true">02</div>
+                <h3>Results &amp; reports</h3>
+                <p>Review statistical summaries, generated figures, and available result files.</p>
+                <a class="card-link" href="{{ url_for('results') }}">Browse results</a>
+            </article>
+            <article class="feature-card">
+                <div class="feature-icon" aria-hidden="true">03</div>
+                <h3>Compare runs</h3>
+                <p>Compare configurations and network profiles in the verified primary dataset.</p>
+                <a class="card-link" href="{{ url_for('compare') }}">Open comparison</a>
+            </article>
+        </section>
+
+        <div class="section-heading">
+            <h2>Detailed result groups</h2>
+            <p>{{ stats|length }} configuration/profile groups available</p>
+        </div>
+        <section class="details-panel" aria-label="Detailed result groups">
+            {% if stats %}
+            <div class="details-list">
+                {% set config_labels = {'classical': 'Classical', 'hybrid': 'Hybrid', 'pure_pqc': 'Pure PQC', 'code_based': 'HQC + SLH-DSA'} %}
+                {% set profile_labels = {'clean_lan': 'Clean LAN', 'normal_4g_wifi': 'Normal 4G / Wi-Fi', 'congested_mobile': 'Congested Mobile'} %}
+                {% for stat in stats %}
+                <a class="detail-link" href="{{ url_for('details', config=stat.config, profile=stat.profile) }}">
+                    <span>{{ config_labels.get(stat.config, stat.config) }} <span aria-hidden="true">/</span> {{ profile_labels.get(stat.profile, stat.profile) }}</span>
+                    <span class="detail-arrow" aria-hidden="true">→</span>
+                </a>
+                {% endfor %}
+            </div>
+            {% else %}
+            <p>No result groups are available yet. Run a benchmark to populate this section.</p>
+            {% endif %}
+        </section>
+
+        <div class="section-heading">
+            <h2>Export data</h2>
+            <p>Download benchmark records for external analysis.</p>
+        </div>
+        <section class="details-panel" aria-label="Data exports">
+            <div class="export-links">
+                <a class="card-link" href="{{ url_for('export_json') }}">Download JSON</a>
+                <a class="card-link" href="{{ url_for('export_excel') }}">Download Excel</a>
+            </div>
+        </section>
+    </main>
+</body>
+</html>
