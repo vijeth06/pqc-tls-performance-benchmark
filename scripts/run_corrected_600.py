@@ -3,6 +3,7 @@
 
 import argparse
 import csv
+import json
 import os
 import re
 import shutil
@@ -307,17 +308,24 @@ def main():
     manifest_path = dataset_dir / "experiment_manifest.csv"
     with open(manifest_path, "w", newline="") as metadata:
         metadata.write(
-            "dataset_id,dataset_start_utc,openssl_binary,openssl_version,network_interface,host_address,certificate_directory\n"
+            "format_version,dataset_id,dataset_start_utc,openssl_binary,openssl_version,"
+            "oqs_provider_version,liboqs_version,timing_schema_version,"
+            "network_interface,host_address,certificate_directory,network_profiles_json\n"
         )
         writer = csv.writer(metadata)
         writer.writerow([
+            3,
             args.dataset,
             datetime.now(timezone.utc).isoformat(),
             OPENSSL,
             openssl_version,
+            "0.13.0-dev",
+            "0.18.0-dev",
+            2,
             args.interface,
             host,
             str(CERT_DIR),
+            json.dumps(network, sort_keys=True),
         ])
 
     expected = len(crypto) * len(network) * args.repetitions

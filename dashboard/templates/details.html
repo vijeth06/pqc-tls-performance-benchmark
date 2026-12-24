@@ -32,14 +32,14 @@
 </head>
 <body>
     <div class="header">
-        <h1>🔍 Details: {{ config }} / {{ profile }}</h1>
+        <h1>Run details: {{ config }} / {{ profile }}</h1>
     </div>
     {% include '_navigation.html' %}
     
     <div class="container">
         {% if stat %}
         <div class="card">
-            <h2>📊 Summary Statistics</h2>
+            <h2>Summary statistics</h2>
             <div class="stat-grid">
                 <div class="stat-item">
                     <div class="stat-value">{{ stat.n_total }}</div>
@@ -78,7 +78,7 @@
         {% endif %}
         
         <div class="card">
-            <h2>📋 Individual Runs <small style="font-size: 0.75rem; font-weight: 400; color: #7f8c8d;">{{ dataset_name }}</small></h2>
+            <h2>Individual runs <small style="font-size: 0.75rem; font-weight: 400; color: #7f8c8d;">{{ dataset_name }}</small></h2>
             {% if runs %}
             <table>
                 <thead>

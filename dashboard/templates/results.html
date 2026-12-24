@@ -35,14 +35,14 @@
 </head>
 <body>
     <div class="header">
-        <h1>📊 Results - PQC TLS 1.3 Performance Study</h1>
+        <h1>Benchmark results</h1>
     </div>
     {% include '_navigation.html' %}
     
     <div class="container">
         <!-- Statistical Summary -->
         <div class="card">
-            <h2>📈 Statistical Summary</h2>
+            <h2>Statistical summary</h2>
             {% if stats %}
             <table>
                 <thead>
@@ -88,7 +88,7 @@
         
         <!-- Visualizations -->
         <div class="card">
-            <h2>📊 Visualizations</h2>
+            <h2>Visualizations</h2>
             {% if plots %}
             <div class="plot-grid">
                 {% for plot in plots %}
@@ -106,7 +106,7 @@
         
         <!-- Raw Data Files -->
         <div class="card">
-            <h2>📁 Raw Data Files</h2>
+            <h2>Result files</h2>
             {% if result_files %}
             <table>
                 <thead>

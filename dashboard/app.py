@@ -4,6 +4,8 @@ Flask Web Dashboard for PQC TLS 1.3 Performance Study.
 """
 
 import os
+import secrets
+import signal
 import sys
 import json
 import csv
@@ -18,7 +20,8 @@ from typing import Dict, List, Optional, Any
 
 import pandas as pd
 
-from flask import Flask, render_template, request, jsonify, send_file, redirect, url_for, flash
+from flask import Flask, render_template, request, jsonify, send_file, send_from_directory, redirect, url_for, flash
+from werkzeug.exceptions import NotFound
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from config_validator import PROJECT_ROOT, validate_startup_config
@@ -36,7 +39,7 @@ from run_corrected_600 import (
 )
 
 app = Flask(__name__)
-app.secret_key = 'pqc-tls-dashboard-secret-key-change-in-production'
+app.secret_key = os.environ.get('FLASK_SECRET_KEY') or secrets.token_hex(32)
 
 CONFIG_DIR = BASE_DIR / 'config'
 DATA_DIR = BASE_DIR / 'data'
@@ -47,6 +50,13 @@ SUMMARIES_DIR = DATA_DIR / 'summaries'
 FIGURES_DIR = REPORTS_DIR / 'figures'
 STATE_FILE = DATA_DIR / 'benchmark_state.json'
 PRIMARY_DATASET_NAME = 'exact_slhdsa_600_openssl_4_1_1'
+LATEST_DATASET_NAME = 'exact_slhdsa_600_openssl_4_1_1_timing_v3_20261223'
+active_benchmark_processes = set()
+selected_dataset_name = (
+    LATEST_DATASET_NAME
+    if (DATA_DIR / LATEST_DATASET_NAME / 'benchmark_results.csv').is_file()
+    else PRIMARY_DATASET_NAME
+)
 EXPECTED_CRYPTO = {
     'classical': ('X25519', 'ECDSA', 'X25519'),
     'hybrid': ('X25519MLKEM768', 'ML-DSA-65', 'X25519MLKEM768'),
@@ -79,6 +89,59 @@ EXPECTED_NETWORK = {
         'duplicate_percent': 0,
     },
 }
+
+
+def get_selected_dataset_name():
+    candidate = (
+        DATA_DIR / selected_dataset_name / "benchmark_results.csv"
+    )
+    if candidate.is_file():
+        return selected_dataset_name
+    return PRIMARY_DATASET_NAME
+
+
+def get_available_datasets():
+    datasets = []
+    for csv_file in sorted(DATA_DIR.glob("*/benchmark_results.csv")):
+        dataset_dir = csv_file.parent
+        manifest_path = dataset_dir / "experiment_manifest.csv"
+        manifest = {}
+        if manifest_path.is_file():
+            with manifest_path.open("r", newline="", encoding="utf-8") as file:
+                reader = csv.DictReader(file)
+                manifest = next(reader, {})
+        try:
+            frame = pd.read_csv(csv_file)
+            row_count = len(frame)
+            success_count = int((frame["status"] == "success").sum()) if "status" in frame else 0
+            configs = sorted(frame["config_name"].dropna().unique().tolist()) if "config_name" in frame else []
+            profiles = sorted(frame["network_profile"].dropna().unique().tolist()) if "network_profile" in frame else []
+            validation_status = (
+                "complete"
+                if row_count == 600 and success_count == 600
+                else "incomplete"
+            )
+        except Exception:
+            row_count = 0
+            success_count = 0
+            configs = []
+            profiles = []
+            validation_status = "invalid"
+        datasets.append({
+            "dataset_name": dataset_dir.name,
+            "experiment_id": manifest.get("dataset_id", dataset_dir.name),
+            "creation_date": manifest.get("dataset_start_utc", ""),
+            "openssl_version": manifest.get("openssl_version", "Unavailable"),
+            "provider_version": manifest.get("oqs_provider_version", "Unavailable"),
+            "schema_version": manifest.get("format_version", "legacy"),
+            "row_count": row_count,
+            "success_count": success_count,
+            "configurations": configs,
+            "network_profiles": profiles,
+            "validation_status": validation_status,
+            "selected": dataset_dir.name == get_selected_dataset_name(),
+        })
+    return sorted(datasets, key=lambda item: item["creation_date"] or item["dataset_name"], reverse=True)
 
 def load_benchmark_state():
     """Load benchmark state from JSON file, or compute from CSV if not available."""
@@ -114,7 +177,7 @@ def load_benchmark_state():
 
 def compute_state_from_csv():
     """Compute benchmark state from the primary independent dataset."""
-    csv_path = DATA_DIR / PRIMARY_DATASET_NAME / 'benchmark_results.csv'
+    csv_path = DATA_DIR / get_selected_dataset_name() / 'benchmark_results.csv'
     default_state = {
         'running': False,
         'current_run': 0,
@@ -226,23 +289,85 @@ def get_available_results():
 def get_available_plots():
     """Get list of available plot images."""
     plots = []
-    dataset_figures = DATA_DIR / PRIMARY_DATASET_NAME / 'figures'
+    dataset_name = get_selected_dataset_name()
+    dataset_figures = DATA_DIR / dataset_name / 'figures'
     for img_file in dataset_figures.glob('*.png'):
         stat = img_file.stat()
         plots.append({
             'name': img_file.name,
-            'path': f'/dataset-figures/{PRIMARY_DATASET_NAME}/{img_file.name}',
+            'path': f'/dataset-figures/{dataset_name}/{img_file.name}',
             'modified': datetime.fromtimestamp(stat.st_mtime).isoformat(),
         })
     return sorted(plots, key=lambda x: x['modified'], reverse=True)
 
 def load_summary_stats():
     """Load statistical summary from CSV."""
+    dataset_name = get_selected_dataset_name()
     summary_file = (
-        DATA_DIR / PRIMARY_DATASET_NAME / 'summaries' / 'statistical_summary.csv'
+        DATA_DIR / dataset_name / 'summaries' / 'statistical_summary.csv'
     )
     if not summary_file.exists():
-        return []
+        csv_path = DATA_DIR / dataset_name / 'benchmark_results.csv'
+        if not csv_path.is_file():
+            return []
+        frame = pd.read_csv(csv_path)
+        fallback = []
+        for (config, profile), group in frame.groupby(
+            ['config_name', 'network_profile'],
+            dropna=True,
+        ):
+            success = group[group['status'] == 'success']
+            if 'tls_handshake_ms' in success.columns:
+                latency = success['tls_handshake_ms'].dropna()
+                if len(latency) == 0 and 'handshake_latency_ms' in success.columns:
+                    latency = success['handshake_latency_ms'].dropna()
+            elif 'handshake_latency_ms' in success.columns:
+                latency = success['handshake_latency_ms'].dropna()
+            else:
+                latency = pd.Series(dtype=float)
+            n_total = len(group)
+            n_success = len(success)
+            n_failed = n_total - n_success
+            fallback.append({
+                'config': config,
+                'profile': profile,
+                'n_total': n_total,
+                'n_success': n_success,
+                'n_failed': n_failed,
+                'success_rate': n_success / n_total if n_total else 0.0,
+                'median_latency_ms': float(latency.median()) if len(latency) else None,
+                'mean_latency_ms': float(latency.mean()) if len(latency) else None,
+                'min_latency_ms': float(latency.min()) if len(latency) else None,
+                'max_latency_ms': float(latency.max()) if len(latency) else None,
+                'p95_latency_ms': (
+                    float(latency.sort_values().iloc[
+                        max(0, math.ceil(0.95 * len(latency)) - 1)
+                    ])
+                    if len(latency) else None
+                ),
+                'p99_latency_ms': (
+                    float(latency.sort_values().iloc[
+                        max(0, math.ceil(0.99 * len(latency)) - 1)
+                    ])
+                    if len(latency) else None
+                ),
+                'stdev_latency_ms': (
+                    float(latency.std(ddof=1)) if len(latency) > 1 else None
+                ),
+                'median_tcp_segments': (
+                    float(group['tcp_segments'].median())
+                    if 'tcp_segments' in group.columns else None
+                ),
+                'median_retransmissions': (
+                    float(group['retransmissions'].median())
+                    if 'retransmissions' in group.columns else None
+                ),
+                'median_packet_volume_bytes': (
+                    float(group['packet_volume_bytes'].median())
+                    if 'packet_volume_bytes' in group.columns else None
+                ),
+            })
+        return fallback
     
     stats = []
     with open(summary_file, 'r') as f:
@@ -259,6 +384,7 @@ def load_summary_stats():
                 'max_latency_ms',
                 'p95_latency_ms',
                 'p99_latency_ms',
+                'stdev_latency_ms',
                 'median_tcp_segments',
                 'median_retransmissions',
                 'median_packet_volume_bytes',
@@ -271,7 +397,7 @@ def load_summary_stats():
 
 def load_primary_results():
     """Load individual benchmark rows from the verified primary dataset."""
-    csv_path = DATA_DIR / PRIMARY_DATASET_NAME / 'benchmark_results.csv'
+    csv_path = DATA_DIR / get_selected_dataset_name() / 'benchmark_results.csv'
     if not csv_path.is_file():
         raise FileNotFoundError(f"Primary benchmark results not found: {csv_path}")
     return pd.read_csv(csv_path)
@@ -297,6 +423,36 @@ def index():
 def navigation():
     """Central entry point for dashboard pages and features."""
     return render_template('navigation.html', stats=load_summary_stats())
+
+
+@app.route('/api/datasets', methods=['GET'])
+def api_datasets():
+    return jsonify({
+        'success': True,
+        'selected_dataset': get_selected_dataset_name(),
+        'datasets': get_available_datasets(),
+    })
+
+
+@app.route('/api/datasets/select', methods=['POST'])
+def api_select_dataset():
+    global selected_dataset_name
+    data = request.get_json(silent=True) or {}
+    dataset_name = data.get('dataset_name')
+    if not isinstance(dataset_name, str):
+        return jsonify({'success': False, 'error': 'dataset_name is required'}), 400
+    if dataset_name in {'.', '..'} or Path(dataset_name).name != dataset_name:
+        return jsonify({'success': False, 'error': 'Invalid dataset name'}), 400
+    csv_path = (DATA_DIR / dataset_name / 'benchmark_results.csv').resolve()
+    data_root = DATA_DIR.resolve()
+    if data_root not in csv_path.parents or not csv_path.is_file():
+        return jsonify({'success': False, 'error': 'Dataset is unavailable'}), 404
+    selected_dataset_name = dataset_name
+    return jsonify({
+        'success': True,
+        'selected_dataset': dataset_name,
+        'datasets': get_available_datasets(),
+    })
 
 @app.route('/api/state')
 def api_state():
@@ -384,7 +540,14 @@ def start_benchmark():
 def stop_benchmark():
     """Stop benchmark execution."""
     global benchmark_state
+    for process in list(active_benchmark_processes):
+        if process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGINT)
+            except (AttributeError, ProcessLookupError):
+                process.terminate()
     benchmark_state['running'] = False
+    benchmark_state['interrupted'] = True
     save_benchmark_state(benchmark_state)
     return jsonify({'success': True, 'message': 'Benchmark stop requested'})
 
@@ -430,24 +593,34 @@ def run_benchmark_thread(
         with (dataset_dir / "experiment_manifest.csv").open("w", newline="") as manifest:
             writer = csv.writer(manifest)
             writer.writerow([
+                "format_version",
                 "dataset_id",
                 "dataset_start_utc",
                 "openssl_binary",
                 "openssl_version",
+                "oqs_provider_version",
+                "liboqs_version",
+                "timing_schema_version",
                 "network_interface",
                 "host_address",
                 "certificate_directory",
                 "packet_loss_override_percent",
+                "network_profiles_json",
             ])
             writer.writerow([
+                3,
                 dataset_name,
                 datetime.now(timezone.utc).isoformat(),
                 OPENSSL,
                 openssl_version,
+                "0.13.0-dev",
+                "0.18.0-dev",
+                2,
                 "lo",
                 "127.0.0.1",
                 str(CERT_DIR),
                 packet_loss,
+                json.dumps(network_profiles, sort_keys=True),
             ])
         
         total_runs = len(test_configs) * len(test_profiles) * repetitions
@@ -540,13 +713,28 @@ def run_single_test(
             'PQC_OPENSSL_LIB': str(OPENSSL_LIB),
             'PQC_OQS_LIB': OQS_LIB,
         })
-        result = subprocess.run(
+        process = subprocess.Popen(
             command,
             env=child_env,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=90,
             cwd=str(BASE_DIR),
+            start_new_session=True,
+        )
+        active_benchmark_processes.add(process)
+        try:
+            stdout, stderr = process.communicate(timeout=90)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            stdout, stderr = process.communicate(timeout=10)
+        finally:
+            active_benchmark_processes.discard(process)
+        result = subprocess.CompletedProcess(
+            command,
+            process.returncode,
+            stdout=stdout,
+            stderr=stderr,
         )
         if result.returncode != 0:
             error = (result.stdout + result.stderr).strip()[-1000:]
@@ -581,10 +769,10 @@ def api_results():
 @app.route('/download/<filename>')
 def download_file(filename):
     """Download result file."""
-    file_path = RAW_DIR / filename
-    if file_path.exists():
-        return send_file(file_path, as_attachment=True)
-    return jsonify({'error': 'File not found'}), 404
+    try:
+        return send_from_directory(RAW_DIR, filename, as_attachment=True)
+    except NotFound:
+        return jsonify({'error': 'File not found'}), 404
 
 
 @app.route('/download/dataset/<dataset>/<filename>')
@@ -601,10 +789,10 @@ def download_dataset_file(dataset, filename):
 @app.route('/figures/<filename>')
 def serve_figure(filename):
     """Serve figure image."""
-    file_path = FIGURES_DIR / filename
-    if file_path.exists():
-        return send_file(file_path)
-    return jsonify({'error': 'File not found'}), 404
+    try:
+        return send_from_directory(FIGURES_DIR, filename)
+    except NotFound:
+        return jsonify({'error': 'File not found'}), 404
 
 
 @app.route('/dataset-figures/<dataset>/<filename>')
@@ -641,15 +829,18 @@ def details(config, profile):
                          profile=profile,
                          stat=stat,
                          runs=runs,
-                         dataset_name=PRIMARY_DATASET_NAME)
+                         dataset_name=get_selected_dataset_name())
 
 @app.route('/api/generate_plots', methods=['POST'])
 def generate_plots():
     """Trigger plot generation."""
     try:
+        dataset_name = get_selected_dataset_name()
         result = subprocess.run([
             sys.executable,
             str(BASE_DIR / 'scripts' / 'generate_corrected_reports.py'),
+            '--dataset',
+            dataset_name,
         ], capture_output=True, text=True, timeout=600, cwd=str(BASE_DIR))
         
         if result.returncode == 0:
@@ -663,10 +854,12 @@ def generate_plots():
 def generate_summary():
     """Trigger summary generation."""
     try:
-        # The report generator verifies the primary dataset before summarizing.
+        dataset_name = get_selected_dataset_name()
         result = subprocess.run([
             sys.executable,
             str(BASE_DIR / 'scripts' / 'generate_corrected_reports.py'),
+            '--dataset',
+            dataset_name,
         ], capture_output=True, text=True, timeout=600, cwd=str(BASE_DIR))
         
         if result.returncode == 0:
@@ -685,7 +878,8 @@ def generate_summary():
 def api_compare():
     """Compare configuration/profile groups in the verified primary dataset."""
     try:
-        csv_path = DATA_DIR / PRIMARY_DATASET_NAME / 'benchmark_results.csv'
+        dataset_name = get_selected_dataset_name()
+        csv_path = DATA_DIR / dataset_name / 'benchmark_results.csv'
         if not csv_path.is_file():
             return jsonify({'success': False, 'error': 'No benchmark CSV files found'})
 
@@ -695,7 +889,12 @@ def api_compare():
         comparison = []
         for (config, profile), group in combined.groupby(['config_name', 'network_profile']):
             success = group[group['status'] == 'success']
-            latencies = success['handshake_latency_ms'].dropna()
+            if 'tls_handshake_ms' in success.columns:
+                latencies = success['tls_handshake_ms'].dropna()
+                if len(latencies) == 0:
+                    latencies = success['handshake_latency_ms'].dropna()
+            else:
+                latencies = success['handshake_latency_ms'].dropna()
             ordered_latencies = latencies.sort_values()
             p95_index = max(0, math.ceil(0.95 * len(ordered_latencies)) - 1)
             comparison.append({
@@ -709,13 +908,13 @@ def api_compare():
                 'min_latency_ms': float(latencies.min()) if len(latencies) else None,
                 'max_latency_ms': float(latencies.max()) if len(latencies) else None,
                 'p95_latency_ms': float(ordered_latencies.iloc[p95_index]) if len(latencies) else None,
-                'source_files': [f'{PRIMARY_DATASET_NAME}/benchmark_results.csv'],
+                'source_files': [f'{dataset_name}/benchmark_results.csv'],
             })
 
         comparison.sort(key=lambda x: (x['config'], x['profile']))
         return jsonify({
             'success': True,
-            'source_dataset': PRIMARY_DATASET_NAME,
+            'source_dataset': dataset_name,
             'comparison': comparison,
             'total_runs': int(len(combined)),
         })
@@ -731,39 +930,19 @@ def compare():
 
 
 # ---------------------------------------------------------------------------
-# Data export to JSON/Excel (Task 17)
+# Excel data export
 # ---------------------------------------------------------------------------
-
-@app.route('/api/export/json', methods=['GET'])
-def export_json():
-    """Export benchmark results from the verified primary dataset to JSON."""
-    try:
-        csv_path = DATA_DIR / PRIMARY_DATASET_NAME / 'benchmark_results.csv'
-        if not csv_path.is_file():
-            return jsonify({'error': 'Primary benchmark results are unavailable'}), 404
-
-        combined = load_primary_results().assign(source_dataset=PRIMARY_DATASET_NAME)
-        result = combined.to_dict(orient='records')
-        return jsonify({
-            'success': True,
-            'source_dataset': PRIMARY_DATASET_NAME,
-            'data': result,
-            'total_records': len(result),
-        })
-
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
-
 
 @app.route('/api/export/excel', methods=['GET'])
 def export_excel():
     """Export benchmark results from the verified primary dataset to Excel."""
     try:
-        csv_path = DATA_DIR / PRIMARY_DATASET_NAME / 'benchmark_results.csv'
+        dataset_name = get_selected_dataset_name()
+        csv_path = DATA_DIR / dataset_name / 'benchmark_results.csv'
         if not csv_path.is_file():
             return jsonify({'error': 'Primary benchmark results are unavailable'}), 404
 
-        combined = load_primary_results().assign(source_dataset=PRIMARY_DATASET_NAME)
+        combined = load_primary_results().assign(source_dataset=dataset_name)
 
         excel_path = DATA_DIR / 'benchmark_results_export.xlsx'
         DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -776,7 +955,12 @@ def export_excel():
                 summary_rows = []
                 for (config, profile), group in combined.groupby(['config_name', 'network_profile']):
                     success = group[group['status'] == 'success']
-                    latencies = success['handshake_latency_ms'].dropna()
+                    if 'tls_handshake_ms' in success.columns:
+                        latencies = success['tls_handshake_ms'].dropna()
+                        if len(latencies) == 0:
+                            latencies = success['handshake_latency_ms'].dropna()
+                    else:
+                        latencies = success['handshake_latency_ms'].dropna()
                     ordered_latencies = latencies.sort_values()
                     p95_index = max(0, math.ceil(0.95 * len(ordered_latencies)) - 1)
                     summary_rows.append({
@@ -790,7 +974,7 @@ def export_excel():
                         'min_latency_ms': float(latencies.min()) if len(latencies) else None,
                         'max_latency_ms': float(latencies.max()) if len(latencies) else None,
                         'p95_latency_ms': float(ordered_latencies.iloc[p95_index]) if len(latencies) else None,
-                        'source_dataset': PRIMARY_DATASET_NAME,
+                        'source_dataset': dataset_name,
                     })
                 summary_df = pd.DataFrame(summary_rows)
                 summary_df.to_excel(writer, sheet_name='Summary', index=False)
@@ -816,4 +1000,8 @@ if __name__ == '__main__':
     SUMMARIES_DIR.mkdir(parents=True, exist_ok=True)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-    app.run(host='127.0.0.1', port=5000, debug=True)
+    app.run(
+        host='127.0.0.1',
+        port=5000,
+        debug=os.environ.get('FLASK_DEBUG') == '1',
+    )

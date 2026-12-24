@@ -101,8 +101,101 @@ def test_navigation_hub_links_all_application_areas(monkeypatch):
     assert b'href="/results"' in response.data
     assert b'href="/compare"' in response.data
     assert b'href="/details/code_based/clean_lan"' in response.data
-    assert b'href="/api/export/json"' in response.data
+    assert b'href="/api/export/json"' not in response.data
     assert b'href="/api/export/excel"' in response.data
+    assert b'id="active-dataset"' in response.data
+    assert b'<details id="dataset-archive"' in response.data
+    assert b'<summary>Browse other datasets</summary>' in response.data
+    assert b'id="dataset-selector"' in response.data
+
+
+def test_dataset_selection_api_uses_only_named_dataset(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    _write_primary_results(
+        data_dir,
+        [_result_row("primary-run-1"), _result_row("primary-run-2")],
+    )
+    audit_dir = data_dir / "exact_slhdsa_600_openssl_4_1_1_audit_20261222"
+    audit_dir.mkdir(parents=True)
+    dashboard.pd.DataFrame([_result_row("audit-run")]).to_csv(
+        audit_dir / "benchmark_results.csv",
+        index=False,
+    )
+    monkeypatch.setattr(dashboard, "DATA_DIR", data_dir)
+    monkeypatch.setattr(
+        dashboard,
+        "selected_dataset_name",
+        "exact_slhdsa_600_openssl_4_1_1",
+    )
+    client = dashboard.app.test_client()
+
+    listed = client.get("/api/datasets")
+    selected = client.post(
+        "/api/datasets/select",
+        json={"dataset_name": "exact_slhdsa_600_openssl_4_1_1_audit_20261222"},
+    )
+
+    assert listed.json["success"] is True
+    assert any(
+        item["dataset_name"] == "exact_slhdsa_600_openssl_4_1_1_audit_20261222"
+        for item in listed.json["datasets"]
+    )
+    assert selected.json["success"] is True
+    assert selected.json["selected_dataset"] == (
+        "exact_slhdsa_600_openssl_4_1_1_audit_20261222"
+    )
+
+
+def test_dataset_status_reports_complete_without_full_verification_claim(
+    tmp_path, monkeypatch
+):
+    data_dir = tmp_path / "data"
+    dataset_dir = data_dir / "complete-study"
+    dataset_dir.mkdir(parents=True)
+    rows = [_result_row(f"run-{index}") for index in range(600)]
+    dashboard.pd.DataFrame(rows).to_csv(
+        dataset_dir / "benchmark_results.csv",
+        index=False,
+    )
+    monkeypatch.setattr(dashboard, "DATA_DIR", data_dir)
+    monkeypatch.setattr(dashboard, "selected_dataset_name", "complete-study")
+
+    dataset = dashboard.get_available_datasets()[0]
+
+    assert dataset["row_count"] == 600
+    assert dataset["success_count"] == 600
+    assert dataset["validation_status"] == "complete"
+
+
+def test_stop_benchmark_requests_process_termination(monkeypatch):
+    class ActiveProcess:
+        pid = 12345
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            raise AssertionError("SIGINT process group should be preferred")
+
+    process = ActiveProcess()
+    monkeypatch.setattr(dashboard, "active_benchmark_processes", {process})
+    monkeypatch.setattr(dashboard.os, "killpg", lambda pid, sig: setattr(process, "signalled", (pid, sig)))
+    monkeypatch.setattr(dashboard, "benchmark_state", _fresh_state())
+    monkeypatch.setattr(dashboard, "save_benchmark_state", lambda state: None)
+
+    response = dashboard.app.test_client().post("/api/stop_benchmark")
+
+    assert response.json["success"] is True
+    assert process.signalled == (12345, dashboard.signal.SIGINT)
+    assert dashboard.benchmark_state["interrupted"] is True
+
+
+def test_dashboard_uses_ephemeral_secret_and_disables_debug_by_default():
+    assert dashboard.app.secret_key != (
+        "pqc-tls-dashboard-secret-key-change-in-production"
+    )
+    assert len(dashboard.app.secret_key) >= 32
+    assert dashboard.app.debug is False
 
 
 def test_comparison_page_is_rendered_and_connected_to_its_api():
@@ -112,7 +205,7 @@ def test_comparison_page_is_rendered_and_connected_to_its_api():
 
     assert response.status_code == 200
     assert b"/api/compare" in response.data
-    assert b"/api/export/json" in response.data
+    assert b"/api/export/json" not in response.data
     assert b"/api/export/excel" in response.data
 
 
@@ -184,7 +277,9 @@ def test_compare_uses_primary_dataset_and_nearest_rank_p95(tmp_path, monkeypatch
     ]
 
 
-def test_json_and_excel_exports_use_only_primary_dataset(tmp_path, monkeypatch):
+def test_json_export_is_removed_and_excel_export_uses_only_primary_dataset(
+    tmp_path, monkeypatch
+):
     data_dir = tmp_path / "data"
     raw_dir = data_dir / "raw"
     raw_dir.mkdir(parents=True)
@@ -203,13 +298,7 @@ def test_json_and_excel_exports_use_only_primary_dataset(tmp_path, monkeypatch):
     json_response = client.get("/api/export/json")
     excel_response = client.get("/api/export/excel")
 
-    assert json_response.status_code == 200
-    assert json_response.json["source_dataset"] == dashboard.PRIMARY_DATASET_NAME
-    assert json_response.json["total_records"] == 2
-    assert [row["run_id"] for row in json_response.json["data"]] == [
-        "primary-run-1",
-        "primary-run-2",
-    ]
+    assert json_response.status_code == 404
     assert excel_response.status_code == 200
     workbook = load_workbook(BytesIO(excel_response.data), read_only=True)
     results = workbook["All Results"]
@@ -339,6 +428,12 @@ def test_dataset_result_csv_has_a_working_download_url(tmp_path, monkeypatch):
     )
     assert download.status_code == 200
     assert download.data.startswith(b"run_id,status")
+
+
+def test_raw_download_rejects_parent_directory_traversal():
+    response = dashboard.app.test_client().get("/download/..%2Fbenchmark_state.json")
+
+    assert response.status_code == 404
 
 
 def test_fallback_dashboard_state_uses_primary_dataset(tmp_path, monkeypatch):

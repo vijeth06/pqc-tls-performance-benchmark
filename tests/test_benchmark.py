@@ -20,10 +20,13 @@ from benchmark.single_test_runner import (
     load_config,
     get_cert_paths,
     get_certificate_chain_size,
+    get_dataset_dir,
     run_single_test,
     save_result,
     _analyze_pcap,
+    run_timing_client,
 )
+from scripts.analyze_capture import handshake_analysis
 
 
 # ---------------------------------------------------------------------------
@@ -150,7 +153,7 @@ def test_analyze_pcap_uses_captured_frame_bytes(
     def fake_run(command, **kwargs):
         commands.append(command)
         return subprocess.CompletedProcess(
-            command, 0, stdout="1\t100\t\n2\t80\t1\n", stderr=""
+            command, 0, stdout="1\t100\t\t1\n2\t80\t1\t2\n", stderr=""
         )
 
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -161,9 +164,99 @@ def test_analyze_pcap_uses_captured_frame_bytes(
         "tcp_segments": 2,
         "retransmissions": 1,
         "packet_volume_bytes": 180,
+        "client_hello_messages": 1,
+        "server_hello_messages": 1,
     }
     assert "-e" in commands[0]
     assert "frame.len" in commands[0]
+
+
+def test_handshake_analysis_marks_missing_keylog_without_inventing_metrics(
+    tmp_path: Path,
+) -> None:
+    pcap = tmp_path / "capture.pcap"
+    pcap.write_bytes(b"capture")
+
+    result = handshake_analysis(pcap, tmp_path / "missing.keylog")
+
+    assert result["handshake_status"] == "keylog_missing"
+    assert result["handshake_packet_count"] is None
+    assert result["certificate_messages"] is None
+
+
+def test_run_timing_client_parses_separate_timings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import benchmark.single_test_runner as runner_mod
+
+    timing_binary = tmp_path / "tls_timing_client"
+    timing_binary.write_text("test")
+    monkeypatch.setattr(
+        runner_mod,
+        "ensure_timing_client",
+        lambda: timing_binary,
+    )
+
+    def fake_run(command, **kwargs):
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout=(
+                '{"status":"success","tcp_connect_ms":0.12,'
+                '"tls_handshake_ms":2.34,"application_transaction_ms":0.56,'
+                '"total_process_ms":20.78,"negotiated_tls_version":"TLSv1.3",'
+                '"negotiated_cipher":"TLS_AES_256_GCM_SHA384",'
+                '"negotiated_tls_group":"X25519",'
+                '"negotiated_signature":"ecdsa-with-SHA256"}'
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    keylog = tmp_path / "keylogs" / "classical.keylog"
+
+    result = run_timing_client(
+        "classical",
+        8443,
+        "127.0.0.1",
+        str(tmp_path / "ca.crt"),
+        "X25519",
+        keylog,
+    )
+
+    assert result["tcp_connect_ms"] == 0.12
+    assert result["tls_handshake_ms"] == 2.34
+    assert result["application_transaction_ms"] == 0.56
+    assert result["total_process_ms"] == 20.78
+    assert result["negotiated_tls_group"] == "X25519"
+
+
+def test_analyze_pcap_rechecks_hellos_when_tcp_order_analysis_hides_server_hello(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capture = tmp_path / "capture.pcap"
+    capture.write_bytes(b"test-pcap")
+    commands = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        if "tcp.reassemble_out_of_order:TRUE" in command:
+            return subprocess.CompletedProcess(command, 0, stdout="1\n2\n", stderr="")
+        return subprocess.CompletedProcess(
+            command, 0, stdout="1\t100\t\t1\n2\t80\t\t\n", stderr=""
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    result = _analyze_pcap(str(capture), port=8443)
+
+    assert result["client_hello_messages"] == 1
+    assert result["server_hello_messages"] == 1
+    assert result["packet_count"] == 2
+    assert result["packet_volume_bytes"] == 180
+    assert len(commands) == 2
+    assert "tcp.reassemble_out_of_order:TRUE" in commands[1]
+    assert "tcp.port==8443,tls" in commands[1]
 
 
 # ---------------------------------------------------------------------------
@@ -228,20 +321,38 @@ def test_run_single_test_returns_dict_with_expected_keys(tmp_project_root: Path,
 
     monkeypatch.setattr(runner_mod, "PROJECT_ROOT", tmp_project_root)
     monkeypatch.setattr(runner_mod, "CONFIG_DIR", tmp_project_root / "config")
+    monkeypatch.setattr(runner_mod, "DATA_DIR", tmp_project_root / "data")
     monkeypatch.setattr(runner_mod, "RAW_DIR", tmp_project_root / "data" / "raw")
 
     result = run_single_test("classical", "clean_lan", 1, 8443)
     expected_keys = {
         "run_id", "timestamp", "config_name", "kem_algorithm", "sig_algorithm",
         "network_profile", "configured_delay_ms", "configured_loss_percent",
-        "handshake_latency_ms", "total_time_ms", "packet_count", "tcp_segments",
-        "retransmissions", "packet_volume_bytes", "certificate_chain_size_bytes",
+        "configured_jitter_ms", "configured_correlation_percent",
+        "configured_reorder_percent", "configured_duplicate_percent",
+        "timing_schema_version", "tcp_connect_ms", "tls_handshake_ms",
+        "application_transaction_ms", "total_process_ms",
+        "legacy_handshake_latency_ms", "handshake_latency_ms", "total_time_ms",
+        "negotiated_tls_version", "negotiated_cipher", "keylog_file",
+        "exit_code", "failure_stage", "pcap_associated",
+        "packet_count", "tcp_segments",
+        "retransmissions", "packet_volume_bytes", "client_hello_messages",
+        "server_hello_messages", "certificate_chain_size_bytes",
         "openssl_binary", "negotiated_tls_group", "negotiated_signature",
         "status", "error_message", "pcap_file",
     }
     assert set(result.keys()) == expected_keys
     assert result["run_id"] == "classical_clean_lan_rep001"
     assert result["status"] in ("success", "failed")
+
+
+@pytest.mark.parametrize(
+    "dataset",
+    ["../outside", r"..\outside", "/tmp/outside", r"C:\temp\outside", ".."],
+)
+def test_dataset_name_cannot_escape_data_directory(dataset: str) -> None:
+    with pytest.raises(ValueError, match="single directory name"):
+        get_dataset_dir(dataset)
 
 
 def test_save_result_creates_csv_with_header(tmp_path: Path) -> None:
@@ -258,6 +369,23 @@ def test_save_result_creates_csv_with_header(tmp_path: Path) -> None:
         rows = list(reader)
     assert len(rows) == 1
     assert rows[0]["run_id"] == "test_rep001"
+
+
+def test_save_result_refuses_to_append_a_different_schema(tmp_path: Path) -> None:
+    csv_path = tmp_path / "results.csv"
+    csv_path.write_text("run_id,status\nold-run,success\n")
+
+    with pytest.raises(ValueError, match="CSV schema differs"):
+        save_result(
+            {
+                "run_id": "new-run",
+                "status": "success",
+                "handshake_latency_ms": 10.5,
+            },
+            csv_path,
+        )
+
+    assert csv_path.read_text() == "run_id,status\nold-run,success\n"
 
 
 def test_config4_requires_hqc_and_slhdsa() -> None:

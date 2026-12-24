@@ -63,6 +63,39 @@
         outline: 3px solid #7da7ff;
         outline-offset: 2px;
     }
+    .dataset-control {
+        display: flex;
+        align-items: center;
+        gap: 0.55rem;
+        flex-wrap: wrap;
+    }
+    .dataset-active {
+        max-width: 280px;
+        color: #52647a;
+        font-size: 0.78rem;
+        overflow-wrap: anywhere;
+    }
+    .dataset-archive summary {
+        color: #38516f;
+        cursor: pointer;
+        font-size: 0.82rem;
+        font-weight: 650;
+        padding: 0.45rem 0.2rem;
+    }
+    .dataset-selector {
+        display: block;
+        min-height: 38px;
+        max-width: 320px;
+        border: 1px solid #dce5f2;
+        border-radius: 9px;
+        background: #fff;
+        color: #38516f;
+        padding: 0.45rem 0.65rem;
+        font-size: 0.82rem;
+    }
+    .dataset-archive[open] .dataset-selector {
+        margin-top: 0.35rem;
+    }
     @media (max-width: 700px) {
         .site-nav-inner {
             align-items: flex-start;
@@ -80,6 +113,7 @@
         }
     }
 </style>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
 <nav class="site-nav" aria-label="Main navigation">
     <div class="site-nav-inner">
         <a class="site-nav-brand" href="{{ url_for('navigation') }}">PQC TLS Study</a>
@@ -96,8 +130,69 @@
             <a class="site-nav-link{% if request.path == '/compare' %} is-active{% endif %}"
                href="{{ url_for('compare') }}"
                {% if request.path == '/compare' %}aria-current="page"{% endif %}>Compare</a>
-            <a class="site-nav-link nav-export" href="{{ url_for('export_json') }}">Export JSON</a>
             <a class="site-nav-link nav-export" href="{{ url_for('export_excel') }}">Export Excel</a>
+            <div class="dataset-control">
+                <span id="active-dataset" class="dataset-active" aria-live="polite">
+                    Loading current dataset...
+                </span>
+                <details id="dataset-archive" class="dataset-archive">
+                    <summary>Browse other datasets</summary>
+                    <select id="dataset-selector" class="dataset-selector"
+                            aria-label="Select an archived or other benchmark dataset">
+                        <option>Loading datasets...</option>
+                    </select>
+                </details>
+            </div>
         </div>
     </div>
 </nav>
+<script>
+    fetch('/api/datasets')
+        .then(response => response.json())
+        .then(data => {
+            if (!data.success) return;
+            const selector = document.getElementById('dataset-selector');
+            const activeDataset = data.datasets.find(
+                dataset => dataset.dataset_name === data.selected_dataset
+            );
+            const activeLabel = document.getElementById('active-dataset');
+            activeLabel.textContent = activeDataset
+                ? data.selected_dataset + ' (' + activeDataset.validation_status +
+                    ', ' + activeDataset.row_count + ' rows)'
+                : 'No dataset selected';
+
+            const archiveDatasets = data.datasets.filter(
+                dataset => dataset.dataset_name !== data.selected_dataset
+            );
+            const archive = document.getElementById('dataset-archive');
+            archive.hidden = archiveDatasets.length === 0;
+            selector.innerHTML = '';
+            const prompt = document.createElement('option');
+            prompt.value = '';
+            prompt.textContent = 'Select a dataset to switch';
+            prompt.disabled = true;
+            prompt.selected = true;
+            selector.appendChild(prompt);
+            archiveDatasets.forEach(dataset => {
+                const option = document.createElement('option');
+                option.value = dataset.dataset_name;
+                option.textContent =
+                    dataset.dataset_name + ' (' +
+                    dataset.validation_status + ', ' +
+                    dataset.row_count + ' rows)';
+                selector.appendChild(option);
+            });
+            selector.addEventListener('change', event => {
+                fetch('/api/datasets/select', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({dataset_name: event.target.value}),
+                })
+                    .then(response => response.json())
+                    .then(result => {
+                        if (result.success) location.reload();
+                        else alert(result.error || 'Dataset selection failed');
+                    });
+            });
+        });
+</script>

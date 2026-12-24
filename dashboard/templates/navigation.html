@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Navigate the PQC TLS benchmark, results, comparisons, details, and exports.">
+    <meta name="description" content="Navigate the PQC TLS benchmark, results, comparisons, details, and Excel exports.">
     <title>Explore - PQC TLS 1.3 Performance Study</title>
     <style>
         * { box-sizing: border-box; }
@@ -200,9 +200,8 @@
             <h2>Export data</h2>
             <p>Download benchmark records for external analysis.</p>
         </div>
-        <section class="details-panel" aria-label="Data exports">
+        <section class="details-panel" aria-label="Excel export">
             <div class="export-links">
-                <a class="card-link" href="{{ url_for('export_json') }}">Download JSON</a>
                 <a class="card-link" href="{{ url_for('export_excel') }}">Download Excel</a>
             </div>
         </section>

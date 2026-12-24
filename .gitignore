@@ -34,6 +34,7 @@ reports/figures/
 *.pcapng
 *.xlsx
 *.log
+*.keylog
 
 # Editor and operating-system files
 .vscode/

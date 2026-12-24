@@ -9,13 +9,14 @@ import sys
 import argparse
 import csv
 import ipaddress
+import json
 import os
 import selectors
 import signal
 import subprocess
 import time
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Dict, Optional, Any
 
 import yaml
@@ -43,6 +44,23 @@ OPENSSL_LIB = Path(
 OQS_LIB = Path(os.environ.get("PQC_OQS_LIB", "/usr/local/liboqs/lib"))
 
 
+def get_dataset_dir(dataset: str) -> Path:
+    """Resolve a dataset directory name without allowing path traversal."""
+    if (
+        not dataset
+        or dataset in {".", ".."}
+        or Path(dataset).name != dataset
+        or PureWindowsPath(dataset).name != dataset
+    ):
+        raise ValueError("dataset must be a single directory name")
+
+    data_root = DATA_DIR.resolve()
+    dataset_dir = (data_root / dataset).resolve()
+    if data_root not in dataset_dir.parents:
+        raise ValueError("dataset directory must remain under the project data directory")
+    return dataset_dir
+
+
 def load_config(path: str) -> dict:
     with open(path, "r") as f:
         return yaml.safe_load(f)
@@ -63,6 +81,93 @@ def get_certificate_chain_size(config_name: str, base: Path) -> int:
     return sum(path.stat().st_size for path in paths if path.exists())
 
 
+TIMING_CLIENT_SOURCE = PROJECT_ROOT / "benchmark" / "tls_timing_client.c"
+TIMING_CLIENT_BINARY = PROJECT_ROOT / "benchmark" / "build" / "tls_timing_client"
+
+
+def ensure_timing_client() -> Path:
+    if TIMING_CLIENT_BINARY.is_file():
+        return TIMING_CLIENT_BINARY
+    build_script = PROJECT_ROOT / "benchmark" / "build_tls_timing_client.sh"
+    if not build_script.is_file():
+        raise FileNotFoundError("TLS timing-client build script is missing")
+    env = os.environ.copy()
+    openssl_prefix = OPENSSL_BIN.resolve().parent.parent
+    env["PQC_OPENSSL_PREFIX"] = str(openssl_prefix)
+    result = subprocess.run(
+        ["bash", str(build_script)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            "TLS timing-client compilation failed: " + result.stderr.strip()
+        )
+    if not TIMING_CLIENT_BINARY.is_file():
+        raise RuntimeError("TLS timing-client binary was not created")
+    return TIMING_CLIENT_BINARY
+
+
+def run_timing_client(
+    config_name: str,
+    port: int,
+    host: str,
+    ca_file: str,
+    tls_group: str,
+    keylog_file: Path,
+) -> Dict[str, Any]:
+    timing_client = ensure_timing_client()
+    keylog_file.parent.mkdir(parents=True, exist_ok=True)
+    if keylog_file.exists():
+        raise FileExistsError(f"Refusing to overwrite key-log file: {keylog_file}")
+    env = os.environ.copy()
+    env["LD_LIBRARY_PATH"] = os.pathsep.join(
+        [str(OPENSSL_LIB), str(OQS_LIB), env.get("LD_LIBRARY_PATH", "")]
+    ).rstrip(os.pathsep)
+    env["OPENSSL_CONF"] = str(PROJECT_ROOT / "openssl" / "openssl_pqc.cnf")
+    env["OPENSSL_MODULES"] = os.environ.get(
+        "OPENSSL_MODULES", str(OPENSSL_LIB / "ossl-modules")
+    )
+    proc = subprocess.run(
+        [
+            str(timing_client),
+            host,
+            str(port),
+            ca_file,
+            host,
+            tls_group,
+            str(keylog_file),
+            "GET / HTTP/1.0\r\n\r\n",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if keylog_file.exists():
+        try:
+            keylog_file.chmod(0o600)
+        except OSError:
+            pass
+    try:
+        measured = json.loads(proc.stdout.strip())
+    except json.JSONDecodeError:
+        raise RuntimeError(
+            "TLS timing client returned invalid JSON: "
+            + (proc.stdout + proc.stderr)[-1000:]
+        )
+    measured["exit_code"] = proc.returncode
+    measured["config_name"] = config_name
+    if proc.returncode != 0:
+        measured.setdefault(
+            "error_message",
+            measured.get("error_message", "TLS timing client failed"),
+        )
+    return measured
+
+
 def run_single_test(
     config_name: str,
     profile: str,
@@ -73,6 +178,7 @@ def run_single_test(
     loss_percent: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Run a single TLS handshake benchmark test."""
+    dataset_dir = get_dataset_dir(dataset)
     crypto = load_config(str(CONFIG_DIR / "crypto_profiles.yaml"))
     network = load_config(str(CONFIG_DIR / "network_profiles.yaml"))
 
@@ -92,22 +198,44 @@ def run_single_test(
     result: Dict[str, Any] = {
         "run_id": run_id,
         "timestamp": timestamp,
+        "timing_schema_version": 2,
         "config_name": config_name,
         "kem_algorithm": crypto_config["key_exchange"]["algorithm"],
         "sig_algorithm": crypto_config["authentication"]["algorithm"],
         "network_profile": profile,
         "configured_delay_ms": network_config["delay_ms"],
         "configured_loss_percent": configured_loss,
+        "configured_jitter_ms": int(network_config.get("jitter_ms", 0)),
+        "configured_correlation_percent": int(
+            network_config.get("correlation_percent", 0)
+        ),
+        "configured_reorder_percent": int(network_config.get("reorder_percent", 0)),
+        "configured_duplicate_percent": int(
+            network_config.get("duplicate_percent", 0)
+        ),
+        "tcp_connect_ms": None,
+        "tls_handshake_ms": None,
+        "application_transaction_ms": None,
+        "total_process_ms": None,
+        "legacy_handshake_latency_ms": None,
         "handshake_latency_ms": None,
         "total_time_ms": None,
+        "negotiated_tls_version": "",
+        "negotiated_cipher": "",
         "packet_count": 0,
         "tcp_segments": 0,
         "retransmissions": 0,
         "packet_volume_bytes": 0,
+        "client_hello_messages": 0,
+        "server_hello_messages": 0,
         "certificate_chain_size_bytes": get_certificate_chain_size(config_name, CERT_DIR),
         "openssl_binary": str(OPENSSL_BIN),
         "negotiated_tls_group": "",
         "negotiated_signature": "",
+        "keylog_file": "",
+        "exit_code": None,
+        "failure_stage": "",
+        "pcap_associated": False,
         "status": "pending",
         "error_message": "",
         "pcap_file": "",
@@ -125,7 +253,7 @@ def run_single_test(
     )
     openssl_bin = str(OPENSSL_BIN)
 
-    pcap_dir = DATA_DIR / dataset / "raw"
+    pcap_dir = dataset_dir / "raw"
     pcap_dir.mkdir(parents=True, exist_ok=True)
     pcap_file = str(pcap_dir / f"{run_id}.pcap")
     result["pcap_file"] = pcap_file
@@ -235,65 +363,98 @@ def run_single_test(
             raise RuntimeError(f"Unexpected tshark startup status: {startup_line.strip()}")
         time.sleep(1)
 
+        keylog_dir = dataset_dir / "keylogs"
+        keylog_file = keylog_dir / f"{run_id}.keylog"
+        result["keylog_file"] = str(keylog_file)
         try:
-            ipaddress.ip_address(host)
-            verify_peer = ["-verify_ip", host]
-        except ValueError:
-            verify_peer = ["-verify_hostname", host]
-        client_cmd = [
-            openssl_bin, "s_client",
-            "-connect", f"{host}:{port}",
-            "-CAfile", certs["ca_cert"],
-            *verify_peer,
-            "-verify_return_error",
-            "-groups", crypto_config["tls"]["groups"],
-            "-tls1_3",
-            "-brief",
-        ]
-
-        start_time = time.perf_counter()
-        try:
-            client_result = subprocess.run(client_cmd, env=env, capture_output=True, text=True,
-                                           timeout=30, input="GET / HTTP/1.0\r\n\r\n")
-            total_time = (time.perf_counter() - start_time) * 1000
-            output = client_result.stdout + client_result.stderr
-            negotiated_group = ""
-            signature_type = ""
-            for line in output.splitlines():
-                label, separator, value = line.partition(":")
-                if not separator:
-                    continue
-                if label.casefold().strip() == "negotiated tls1.3 group":
-                    negotiated_group = value.strip()
-                elif label.casefold().strip() == "peer temp key":
-                    negotiated_group = value.strip().split(",", 1)[0]
-                elif label.casefold().strip() == "signature type":
-                    signature_type = value.strip()
-            expected_signature = {
-                "classical": "signature type: ecdsa",
-                "hybrid": "signature type: mldsa65",
-                "pure_pqc": "signature type: mldsa65",
-                "code_based": "signature type: slhdsa_sha2_128f",
-            }[config_name]
-            group = crypto_config["tls"]["groups"]
-            result["negotiated_tls_group"] = negotiated_group
-            result["negotiated_signature"] = signature_type
-            success = (
-                client_result.returncode == 0
-                and negotiated_group.casefold() == group.casefold()
-                and expected_signature.split(": ", 1)[1].casefold()
-                in signature_type.casefold()
-                and "verification: ok" in output.casefold()
+            measured = run_timing_client(
+                config_name=config_name,
+                port=port,
+                host=host,
+                ca_file=certs["ca_cert"],
+                tls_group=crypto_config["tls"]["groups"],
+                keylog_file=keylog_file,
             )
-            client_data = {"success": success, "total_time_ms": total_time,
-                           "handshake_latency_ms": total_time, "output": output,
-                           "returncode": client_result.returncode}
+            negotiated_group = measured.get("negotiated_tls_group", "")
+            negotiated_signature = measured.get("negotiated_signature", "")
+            negotiated_version = measured.get("negotiated_tls_version", "")
+            negotiated_cipher = measured.get("negotiated_cipher", "")
+            group = crypto_config["tls"]["groups"]
+            normalized_group = "".join(
+                character for character in negotiated_group.casefold()
+                if character.isalnum()
+            )
+            normalized_expected_group = "".join(
+                character for character in group.casefold()
+                if character.isalnum()
+            )
+            normalized_signature = "".join(
+                character for character in negotiated_signature.casefold()
+                if character.isalnum()
+            )
+            expected_signature_tokens = {
+                "classical": ("ecdsa", "sha256"),
+                "hybrid": ("mldsa65",),
+                "pure_pqc": ("mldsa65",),
+                "code_based": ("slhdsa", "sha2128f"),
+            }[config_name]
+            signature_matches = all(
+                token in normalized_signature
+                for token in expected_signature_tokens
+            )
+            success = (
+                measured.get("status") == "success"
+                and measured.get("exit_code") == 0
+                and normalized_group == normalized_expected_group
+                and negotiated_version.casefold() == "tlsv1.3"
+                and signature_matches
+            )
+            tcp_connect = measured.get("tcp_connect_ms")
+            tls_handshake = measured.get("tls_handshake_ms")
+            application_transaction = measured.get(
+                "application_transaction_ms"
+            )
+            total_process = measured.get("total_process_ms")
+            result["tcp_connect_ms"] = tcp_connect
+            result["tls_handshake_ms"] = tls_handshake
+            result["application_transaction_ms"] = application_transaction
+            result["total_process_ms"] = total_process
+            result["legacy_handshake_latency_ms"] = total_process
+            result["handshake_latency_ms"] = total_process
+            result["total_time_ms"] = total_process
+            result["negotiated_tls_version"] = negotiated_version
+            result["negotiated_cipher"] = negotiated_cipher
+            result["negotiated_tls_group"] = negotiated_group
+            result["negotiated_signature"] = negotiated_signature
+            client_data = {
+                "success": success,
+                "total_time_ms": total_process,
+                "handshake_latency_ms": total_process,
+                "output": measured.get(
+                    "error_message",
+                    "C timing client completed",
+                ),
+                "failure_stage": measured.get("failure_stage", ""),
+                "returncode": measured.get("exit_code", -1),
+            }
         except subprocess.TimeoutExpired:
-            client_data = {"success": False, "total_time_ms": None, "handshake_latency_ms": None,
-                           "output": "Timeout", "returncode": -1}
+            client_data = {
+                "success": False,
+                "total_time_ms": None,
+                "handshake_latency_ms": None,
+                "output": "TLS timing client timeout",
+                "failure_stage": "tls_or_application_timeout",
+                "returncode": -1,
+            }
         except Exception as e:
-            client_data = {"success": False, "total_time_ms": None, "handshake_latency_ms": None,
-                           "output": str(e), "returncode": -1}
+            client_data = {
+                "success": False,
+                "total_time_ms": None,
+                "handshake_latency_ms": None,
+                "output": str(e),
+                "failure_stage": "runner_exception",
+                "returncode": -1,
+            }
 
         time.sleep(0.5)
         _stop_process(capture_proc, signal.SIGINT)
@@ -301,15 +462,21 @@ def run_single_test(
 
         if client_data["success"]:
             result["status"] = "success"
+            result["exit_code"] = 0
+            result["failure_stage"] = ""
             result["handshake_latency_ms"] = client_data["handshake_latency_ms"]
             result["total_time_ms"] = client_data["total_time_ms"]
-            pcap_analysis = _analyze_pcap(pcap_file)
+            pcap_analysis = _analyze_pcap(pcap_file, port=port)
             result["packet_count"] = pcap_analysis["packet_count"]
             result["tcp_segments"] = pcap_analysis["tcp_segments"]
             result["retransmissions"] = pcap_analysis["retransmissions"]
             result["packet_volume_bytes"] = pcap_analysis["packet_volume_bytes"]
+            result["client_hello_messages"] = pcap_analysis["client_hello_messages"]
+            result["server_hello_messages"] = pcap_analysis["server_hello_messages"]
         else:
             result["status"] = "failed"
+            result["exit_code"] = client_data["returncode"]
+            result["failure_stage"] = client_data["failure_stage"]
             result["error_message"] = client_data["output"][:500]
 
     except Exception as e:
@@ -318,6 +485,7 @@ def run_single_test(
     finally:
         _stop_process(capture_proc, signal.SIGINT)
         _stop_process(server_proc)
+        result["pcap_associated"] = Path(pcap_file).is_file()
 
     print(f"  Status: {result['status']}")
     if result["status"] == "success":
@@ -342,7 +510,7 @@ def _stop_process(
     process.communicate(timeout=3)
 
 
-def _analyze_pcap(pcap_file: str) -> Dict[str, int]:
+def _analyze_pcap(pcap_file: str, port: Optional[int] = None) -> Dict[str, int]:
     path = Path(pcap_file)
     if not path.is_file():
         raise FileNotFoundError(f"PCAP capture is missing: {pcap_file}")
@@ -350,7 +518,7 @@ def _analyze_pcap(pcap_file: str) -> Dict[str, int]:
     cmd = [
         "tshark", "-r", str(path), "-Y", "tcp", "-T", "fields",
         "-e", "frame.number", "-e", "frame.len",
-        "-e", "tcp.analysis.retransmission",
+        "-e", "tcp.analysis.retransmission", "-e", "tls.handshake.type",
     ]
     proc_result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     if proc_result.returncode != 0:
@@ -359,25 +527,62 @@ def _analyze_pcap(pcap_file: str) -> Dict[str, int]:
     packet_count = 0
     retransmissions = 0
     total_bytes = 0
+    client_hello_messages = 0
+    server_hello_messages = 0
     for line in proc_result.stdout.splitlines():
         if not line:
             continue
         parts = line.split("\t")
-        if len(parts) != 3 or not parts[0] or not parts[1]:
+        if len(parts) > 4 or len(parts) < 2 or not parts[0] or not parts[1]:
             raise RuntimeError(f"Unexpected tshark fields in {pcap_file}: {line!r}")
+        parts.extend([""] * (4 - len(parts)))
         packet_count += 1
         total_bytes += int(parts[1])
         if parts[2] == "1":
             retransmissions += 1
+        message_types = parts[3].split(",")
+        client_hello_messages += message_types.count("1")
+        server_hello_messages += message_types.count("2")
 
     if packet_count == 0:
         raise RuntimeError(f"PCAP contains no TCP packets: {pcap_file}")
+
+    if not client_hello_messages or not server_hello_messages:
+        hello_result = subprocess.run(
+            [
+                "tshark", "-r", str(path),
+                "-o", "tcp.reassemble_out_of_order:TRUE",
+                *(
+                    ["-d", f"tcp.port=={port},tls"]
+                    if port is not None
+                    else []
+                ),
+                "-Y", "tcp", "-T", "fields", "-e", "tls.handshake.type",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if hello_result.returncode != 0:
+            raise RuntimeError(
+                f"tshark failed to inspect TLS hellos in {pcap_file}: "
+                f"{hello_result.stderr.strip()}"
+            )
+        hello_types = [
+            message_type
+            for line in hello_result.stdout.splitlines()
+            for message_type in line.split(",")
+        ]
+        client_hello_messages = hello_types.count("1")
+        server_hello_messages = hello_types.count("2")
 
     return {
         "packet_count": packet_count,
         "tcp_segments": packet_count,
         "retransmissions": retransmissions,
         "packet_volume_bytes": total_bytes,
+        "client_hello_messages": client_hello_messages,
+        "server_hello_messages": server_hello_messages,
     }
 
 
@@ -385,6 +590,13 @@ def save_result(result: Dict[str, Any], csv_path: Path) -> None:
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     file_exists = csv_path.exists()
     fieldnames = list(result.keys())
+    if file_exists:
+        with csv_path.open("r", newline="") as existing_file:
+            existing_fields = next(csv.reader(existing_file), [])
+        if existing_fields != fieldnames:
+            raise ValueError(
+                f"Refusing to append to {csv_path}: existing CSV schema differs"
+            )
     with open(csv_path, "a", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         if not file_exists:
@@ -403,6 +615,15 @@ def main() -> None:
     parser.add_argument("--loss-percent", type=int, help="Override the profile packet loss")
     args = parser.parse_args()
 
+    if args.repetition < 1:
+        parser.error("--repetition must be at least 1")
+    if not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
+    try:
+        dataset_dir = get_dataset_dir(args.dataset)
+    except ValueError as error:
+        parser.error(str(error))
+
     result = run_single_test(
         args.config,
         args.profile,
@@ -412,7 +633,7 @@ def main() -> None:
         host=args.host,
         loss_percent=args.loss_percent,
     )
-    csv_path = DATA_DIR / args.dataset / "benchmark_results.csv"
+    csv_path = dataset_dir / "benchmark_results.csv"
     save_result(result, csv_path)
 
     if result["status"] == "success":

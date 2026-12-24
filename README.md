@@ -19,7 +19,7 @@ This project implements a comprehensive performance study of TLS 1.3 with post-q
 - Windows 10/11 with WSL2
 - Ubuntu 24.04 in WSL2
 - 16GB+ RAM recommended
-- sudo privileges for tc netem
+- administrator-approved access to `tc netem` on the WSL loopback interface
 - Python 3.8+
 
 ### Setup (Run in WSL2 Ubuntu 24.04)
@@ -31,59 +31,51 @@ sudo apt update && sudo apt install -y \
   git python3 python3-pip python3-venv tshark tcpdump iproute2 net-tools
 
 # OpenSSL 3.5 can load SLH-DSA but cannot use its certificates for TLS.
-# Config 4 requires an OpenSSL 4.1+ build; the verified local binary is
-# /home/vijeth_b/opt/openssl-4.1.1/bin/openssl.
+# Config 4 requires an OpenSSL 4.1+ build; install it under $HOME/opt if desired.
 
 # Build liboqs and oqs-provider against the OpenSSL 4.1.1 installation.
 # Keep provider/module/library paths aligned with that OpenSSL prefix.
 # 3. Build liboqs
 git clone --depth 1 https://github.com/open-quantum-safe/liboqs.git
 cd liboqs && mkdir build && cd build
-cmake -DCMAKE_INSTALL_PREFIX=/usr/local/liboqs -DOQS_BUILD_ONLY_LIB=ON -DOQS_USE_OPENSSL=ON -DOPENSSL_ROOT_DIR=/home/vijeth_b/opt/openssl-4.1.1 -GNinja ..
+cmake -DCMAKE_INSTALL_PREFIX=/usr/local/liboqs -DOQS_BUILD_ONLY_LIB=ON -DOQS_USE_OPENSSL=ON -DOPENSSL_ROOT_DIR="$HOME/opt/openssl-4.1.1" -GNinja ..
 ninja && sudo ninja install
 
 # 4. Build oqs-provider
 git clone --depth 1 https://github.com/open-quantum-safe/oqs-provider.git
 cd oqs-provider && mkdir build && cd build
-cmake -DCMAKE_INSTALL_PREFIX=/home/vijeth_b/opt/openssl-4.1.1 -DOPENSSL_ROOT_DIR=/home/vijeth_b/opt/openssl-4.1.1 -DOQS_ROOT_DIR=/usr/local/liboqs -GNinja ..
+cmake -DCMAKE_INSTALL_PREFIX="$HOME/opt/openssl-4.1.1" -DOPENSSL_ROOT_DIR="$HOME/opt/openssl-4.1.1" -DOQS_ROOT_DIR=/usr/local/liboqs -GNinja ..
 ninja && sudo ninja install
 
-# 5. Python packages
-pip3 install pandas numpy matplotlib flask pyyaml openpyxl --break-system-packages
+# 5. Install Python dependencies in a virtual environment
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e ".[test]"
 
-# 6. Enable passwordless sudo for tc
-echo "$USER ALL=(ALL) NOPASSWD: /usr/sbin/tc" | sudo tee /etc/sudoers.d/tc-netem
-sudo chmod 440 /etc/sudoers.d/tc-netem
-
-# 6. Add user to wireshark group
-sudo usermod -a -G wireshark $USER
-newgrp wireshark
+# Network-emulation permission is intentionally not configured automatically.
+# The 600-run benchmark changes the WSL loopback qdisc; obtain administrator
+# approval and follow local least-privilege policy before granting tc access.
 ```
 
 ### Running Tests (pytest)
 
 ```bash
-# Install dev dependencies
-pip install pytest
-
-# Run all tests
-pytest
-
-# Run with coverage
-pytest --cov=benchmark --cov=analysis
+source .venv/bin/activate
+python -m pytest -q
 ```
 
 ### Running Benchmarks
 
 ```bash
-cd /mnt/d/sem8/project
+cd /path/to/project
 
-export PQC_TLS_STUDY_ROOT=/mnt/d/sem8/project
-export PQC_CERT_DIR=/mnt/d/sem8/project/certificates/exact_slhdsa_4_1_1
-export PQC_OPENSSL_BIN=/home/vijeth_b/opt/openssl-4.1.1/bin/openssl
-export PQC_OPENSSL_LIB=/home/vijeth_b/opt/openssl-4.1.1/lib64
+export PQC_TLS_STUDY_ROOT="$PWD"
+export PQC_CERT_DIR="$PWD/certificates/exact_slhdsa_4_1_1"
+export PQC_OPENSSL_BIN="$HOME/opt/openssl-4.1.1/bin/openssl"
+export PQC_OPENSSL_LIB="$HOME/opt/openssl-4.1.1/lib64"
 export PQC_OQS_LIB=/usr/local/liboqs/lib
-export OPENSSL_MODULES=/home/vijeth_b/opt/openssl-4.1.1/lib64/ossl-modules
+export OPENSSL_MODULES="$HOME/opt/openssl-4.1.1/lib64/ossl-modules"
 
 # Validate configuration before running
 python3 config_validator.py
@@ -95,7 +87,7 @@ python3 benchmark/single_test_runner.py --config code_based --profile clean_lan 
 python3 -u scripts/run_corrected_600.py --repetitions 50 --interface lo --dataset exact_slhdsa_600_openssl_4_1_1
 
 # Verify all runs and PCAP-derived metrics, then generate reports
-python3 scripts/generate_corrected_reports.py
+python3 scripts/generate_corrected_reports.py --dataset exact_slhdsa_600_openssl_4_1_1
 
 # Launch dashboard
 python3 dashboard/app.py
@@ -142,38 +134,55 @@ pqc-tls-study/
 ├── pyproject.toml       # Project & pytest configuration
 ├── README.md
 ├── PROJECT_PROGRESS.md
-└── FINAL_REPORT.md
+├── final_report.md
+├── REQUIREMENT_COMPLIANCE.md
+└── VIVA_PREPARATION.md
 ```
 
 ## Results
 
-The final tables and plot are generated under
-`data/exact_slhdsa_600_openssl_4_1_1/` only after the independent dataset passes
-`scripts/verify_corrected_dataset.py`. Historical and fallback datasets are
-retained separately and are not sources for Config 4 or corrected-run claims.
+The latest independently generated 600-run dataset is
+`data/exact_slhdsa_600_openssl_4_1_1_timing_v3_20261223/`. It passed
+`scripts/verify_corrected_dataset.py` without legacy metadata warnings, and its
+summary and five figures are stored alongside it. Historical and fallback
+datasets remain separate and were not overwritten. The dashboard's established
+primary data source is `exact_slhdsa_600_openssl_4_1_1_timing_v3_20261223`; it
+can also explicitly select historical datasets without mixing them.
+
 The verifier requires 600 unique successful cases, 50 cases in each
-configuration/profile group, OpenSSL 4.1.1 evidence, and CSV packet metrics
-matching the referenced PCAPs.
+configuration/profile group, the required OpenSSL binary/version, visible
+ClientHello and ServerHello messages, and CSV packet metrics matching the
+referenced PCAPs. New-format runs also record and verify jitter, correlation,
+reordering, and duplication parameters.
 
-| Configuration | Profile | Median client duration (ms) | P95 client duration (ms) | Success |
+| Configuration | Profile | Median TLS handshake (ms) | P95 TLS handshake (ms) | Success |
 |---|---|---:|---:|---:|
-| Classical | Clean LAN | 19.140 | 25.600 | 50/50 |
-| Classical | Normal 4G/Wi-Fi | 331.598 | 347.820 | 50/50 |
-| Classical | Congested mobile | 629.649 | 684.452 | 50/50 |
-| Hybrid | Clean LAN | 19.826 | 26.895 | 50/50 |
-| Hybrid | Normal 4G/Wi-Fi | 342.149 | 360.630 | 50/50 |
-| Hybrid | Congested mobile | 657.668 | 686.642 | 50/50 |
-| Pure PQC | Clean LAN | 19.599 | 24.291 | 50/50 |
-| Pure PQC | Normal 4G/Wi-Fi | 336.377 | 355.505 | 50/50 |
-| Pure PQC | Congested mobile | 654.083 | 690.287 | 50/50 |
-| HQC + SLH-DSA | Clean LAN | 26.355 | 84.639 | 50/50 |
-| HQC + SLH-DSA | Normal 4G/Wi-Fi | 347.564 | 363.528 | 50/50 |
-| HQC + SLH-DSA | Congested mobile | 661.607 | 698.247 | 50/50 |
+| Classical | Clean LAN | 7.249 | 12.034 | 50/50 |
+| Classical | Normal 4G/Wi-Fi | 105.923 | 178.589 | 50/50 |
+| Classical | Congested mobile | 256.147 | 303.463 | 50/50 |
+| Hybrid | Clean LAN | 71.906 | 73.950 | 50/50 |
+| Hybrid | Normal 4G/Wi-Fi | 168.834 | 191.818 | 50/50 |
+| Hybrid | Congested mobile | 275.640 | 295.686 | 50/50 |
+| Pure PQC | Clean LAN | 71.327 | 73.365 | 50/50 |
+| Pure PQC | Normal 4G/Wi-Fi | 172.355 | 190.547 | 50/50 |
+| Pure PQC | Congested mobile | 271.555 | 304.139 | 50/50 |
+| HQC + SLH-DSA | Clean LAN | 81.892 | 85.945 | 50/50 |
+| HQC + SLH-DSA | Normal 4G/Wi-Fi | 184.835 | 197.738 | 50/50 |
+| HQC + SLH-DSA | Congested mobile | 274.536 | 312.732 | 50/50 |
 
-`figures/corrected_pcap_metrics.png` compares median TCP segments,
-retransmissions, and captured bytes. These values come from the retained PCAPs;
-all 600 CSV rows were checked against fresh TShark analysis. The median
-retransmission count was zero in each group.
+The corrected report generator writes five figures: median latency,
+median/P95/P99 latency, latency distributions, success rates, and
+PCAP-derived TCP-frame/retransmission/captured-frame-byte metrics. These values
+come from retained PCAPs; all 600 CSV rows in the latest dataset are checked
+against fresh TShark analysis. When packet order obscures a TLS hello, TShark
+enables out-of-order reassembly on the listener port for hello dissection only;
+packet and retransmission metrics retain standard TCP sequence analysis.
+
+The retained captures expose ClientHello and ServerHello, but TLS 1.3 encrypts
+the later handshake messages. The current packet totals cover the complete
+client transaction and cannot attribute each TCP frame specifically to the
+encrypted certificate flight; they must not be described as handshake-only
+fragmentation counts.
 
 The CSV field is named `handshake_latency_ms`, but its timer surrounds the
 complete `openssl s_client` invocation, including the test HTTP request and
@@ -190,9 +199,10 @@ python3 dashboard/app.py
 The shared navigation is available on every page. Open
 `http://127.0.0.1:5000/navigation` for the feature hub, with direct access to
 benchmark controls, results, configuration/profile details, comparisons, and
-JSON/Excel exports.
-The dashboard's summary, detail rows, comparison, and data exports all use the
-verified primary dataset `exact_slhdsa_600_openssl_4_1_1`. Other dataset CSVs
+Excel export.
+The dashboard's summary, detail rows, comparison, and data export use the
+verified timing-corrected dataset
+`exact_slhdsa_600_openssl_4_1_1_timing_v3_20261223`. Other dataset CSVs
 remain separately listed for browsing and download; they are not silently mixed
 into the primary study's comparisons or exports.
 
@@ -203,7 +213,7 @@ Features:
 - Results visualization from the verified independent dataset
 - PCAP-derived packet metrics and comparison plot
 - Configuration/profile detail views and benchmark comparison page
-- JSON and Excel exports
+- Excel export
 - Historical results browsing
 - Configuration validation on startup (via config_validator.py)
 
@@ -228,6 +238,7 @@ python3 scripts/apply_netem_loopback.py clean_lan  # restore
 3. **Prior fallback data**: HQC + Falcon-512 data was moved to `data/experimental_falcon_600/` and is not a Config 4 result for the current requirement.
 4. **Network scope**: All impairment profiles use WSL loopback (`lo`); this validates configured emulation, not an external cellular link.
 5. **Journal submission**: Actual SCI journal submission and receipt require an external action and are not claimed here.
+6. **Legacy analysis tools**: The old report generators and packet analyzer are not the corrected evidence path; use `scripts/generate_corrected_reports.py` and `scripts/verify_corrected_dataset.py`.
 
 ## License
 

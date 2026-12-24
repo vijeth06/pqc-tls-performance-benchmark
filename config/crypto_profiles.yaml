@@ -111,7 +111,7 @@ crypto_profiles:
     expected_handshake_bytes: 32000
     status: "experimental"
     nist_level: 1
-    notes: "NIST backup-standard configuration: HQC-KEM + SLH-DSA-SHA2-128f."
+    notes: "NIST-selected backup KEM; HQC was not yet a finalized standard as of December 2026."
 
 # Algorithm availability matrix (for reference)
 algorithm_availability:

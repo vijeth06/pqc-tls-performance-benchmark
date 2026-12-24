@@ -8,11 +8,11 @@ The configurations are classical X25519/ECDSA P-256, hybrid
 X25519MLKEM768/ML-DSA-65, pure ML-KEM-768/ML-DSA-65, and HQC-KEM
 (`hqc1`)/SLH-DSA-SHA2-128f. An independent experiment produced 600 successful
 cases (50 repetitions per configuration/profile pair) using OpenSSL 4.1.1 and
-a three-tier certificate hierarchy. All cases retained a PCAP; an acceptance
+A three-tier certificate hierarchy. All cases retained a PCAP; an acceptance
 check confirmed that each CSV packet metric matches fresh TShark analysis of
 its corresponding capture. Median client transaction duration ranged from
-19.140 to 26.355 ms in the clean profile and from 629.649 to 661.607 ms in the
-congested profile. The measurements characterize this WSL loopback testbed;
+7.249 to 81.892 ms for TLS handshake medians in the clean profile and from
+256.147 to 275.640 ms in the congested profile. The measurements characterize this WSL loopback testbed;
 they are not estimates of remote carrier-network performance.
 
 ## 1. Introduction
@@ -57,7 +57,9 @@ successful only when the TLS client exits successfully and certificate
 verification reports `OK`. TShark analyzes the retained PCAP for TCP frame
 count, TCP segments, retransmissions, and captured frame bytes. The dataset
 verifier checks all 600 CSV rows against their PCAP analyses before report
-generation.
+generation. For TLS hello visibility, TShark is configured to reassemble
+out-of-order TCP data on the benchmark listener port; this does not change the
+separate packet-count and retransmission analysis.
 
 The CSV field `handshake_latency_ms` is measured around the complete
 `openssl s_client` invocation, which includes a simple HTTP request/response.
@@ -71,31 +73,28 @@ definition.
 
 | Configuration | Profile | Median client duration (ms) | P95 (ms) |
 |---|---|---:|---:|
-| Classical | Clean LAN | 19.140 | 25.600 |
-| Classical | Normal 4G/Wi-Fi | 331.598 | 347.820 |
-| Classical | Congested mobile | 629.649 | 684.452 |
-| Hybrid | Clean LAN | 19.826 | 26.895 |
-| Hybrid | Normal 4G/Wi-Fi | 342.149 | 360.630 |
-| Hybrid | Congested mobile | 657.668 | 686.642 |
-| Pure PQC | Clean LAN | 19.599 | 24.291 |
-| Pure PQC | Normal 4G/Wi-Fi | 336.377 | 355.505 |
-| Pure PQC | Congested mobile | 654.083 | 690.287 |
-| HQC + SLH-DSA | Clean LAN | 26.355 | 84.639 |
-| HQC + SLH-DSA | Normal 4G/Wi-Fi | 347.564 | 363.528 |
-| HQC + SLH-DSA | Congested mobile | 661.607 | 698.247 |
+| Classical | Clean LAN | 7.249 | 12.034 |
+| Classical | Normal 4G/Wi-Fi | 105.923 | 178.589 |
+| Classical | Congested mobile | 256.147 | 303.463 |
+| Hybrid | Clean LAN | 71.906 | 73.950 |
+| Hybrid | Normal 4G/Wi-Fi | 168.834 | 191.818 |
+| Hybrid | Congested mobile | 275.640 | 295.686 |
+| Pure PQC | Clean LAN | 71.327 | 73.365 |
+| Pure PQC | Normal 4G/Wi-Fi | 172.355 | 190.547 |
+| Pure PQC | Congested mobile | 271.555 | 304.139 |
+| HQC + SLH-DSA | Clean LAN | 81.892 | 85.945 |
+| HQC + SLH-DSA | Normal 4G/Wi-Fi | 184.835 | 197.738 |
+| HQC + SLH-DSA | Congested mobile | 274.536 | 312.732 |
 
-The figures `figures/corrected_median_latency.png` and
-`figures/corrected_pcap_metrics.png` in the dataset directory summarize
-latency and PCAP-derived packet metrics. Median retransmissions were zero in
-each group; per-run values and captures remain available for deeper analysis.
+The five figures in the latest dataset's `figures/` directory summarize
+latency distributions, percentiles, success rates, and PCAP-derived metrics.
+Per-run values and captures remain available for inspection.
 
 ## 5. Discussion
 
 The emulated delay/loss profiles increased transaction durations relative to
-the clean profile. Under clean conditions, Config 4 had the highest measured
-median and a wider upper tail than the other configurations. Under the
-impaired profiles, the configuration medians were closer relative to the
-added network delays. These observations are descriptive; this experiment did
+the clean profile. Config 4 had the highest measured median in all three
+profiles in this run. These observations are descriptive; this experiment did
 not perform significance testing and does not isolate algorithm-only CPU
 costs.
 
@@ -108,8 +107,9 @@ OpenSSL 3.5's SLH-DSA TLS-certificate limitation is avoided by using the
 verified OpenSSL 4.1.1 build; older environments must not substitute a
 different Config 4 model.
 
-The complete dataset, manifest, PCAPs, statistical summary, and figures are
-stored in `data/exact_slhdsa_600_openssl_4_1_1/`. Its acceptance matrix is
-documented in `REQUIREMENT_COMPLIANCE.md`. Formal citations, author
-information, target-journal formatting, and supervisor review should be
-completed before any journal submission. No submission is claimed.
+The complete latest dataset, manifest, PCAPs, statistical summary, and figures
+are stored in `data/exact_slhdsa_600_openssl_4_1_1_timing_v3_20261223/`. Older
+datasets remain preserved; their missing impairment metadata is documented in
+`REQUIREMENT_COMPLIANCE.md`. Formal citations, author information,
+target-journal formatting, and supervisor review should be completed before
+any journal submission. No submission is claimed.

@@ -1,0 +1,23 @@
+{
+  "pcap": "/tmp/stage5-classical.pcap",
+  "whole_tcp_packet_count": 19,
+  "whole_tcp_frame_bytes": 11101,
+  "whole_tcp_payload_bytes": 9831,
+  "whole_tcp_retransmissions": 0,
+  "handshake_status": "decrypted",
+  "handshake_packet_count": 5,
+  "handshake_tcp_payload_bytes": 2787,
+  "handshake_frame_bytes": 3117,
+  "handshake_retransmissions": 0,
+  "message_types": {
+    "ClientHello": 1,
+    "ServerHello": 1,
+    "EncryptedExtensions": 1,
+    "Certificate": 1,
+    "CertificateVerify": 1,
+    "Finished": 2,
+    "Unknown-4": 2
+  },
+  "certificate_messages": 1,
+  "certificate_bytes": 1589
+}
