@@ -36,34 +36,24 @@ TLS group. Config 4 negotiated `hqc1` and a peer-certificate signature of
 
 ## Packet-analysis validation
 
-A classical capture was created while a temporary key log was active. The
-key log was removed after analysis and was never copied into repository files.
+Fresh independent clean-LAN smoke captures were analyzed with opt-in key logs
+for all four configurations. These smoke captures are not part of or a
+replacement for the retained 600-run datasets. Each capture decrypted
+ClientHello, ServerHello, EncryptedExtensions, Certificate, CertificateVerify,
+Finished, and NewSessionTicket messages.
 
-Observed decrypted analysis:
+| Configuration | Certificate body bytes | Certificate-list bytes | DER certificate bytes |
+|---|---:|---:|---:|
+| Classical | 933 | 929 | 919 |
+| Hybrid | 11,175 | 11,171 | 11,161 |
+| Pure PQC | 11,181 | 11,177 | 11,167 |
+| HQC + SLH-DSA | 34,897 | 34,893 | 34,883 |
 
-- Whole TCP packet count: 19
-- Whole frame bytes: 11,101
-- Whole TCP payload bytes: 9,831
-- Whole retransmissions: 0
-- Decrypted handshake packet count: 5
-- Decrypted handshake frame bytes: 3,117
-- Decrypted handshake TCP payload bytes: 2,787
-- Decrypted handshake retransmissions: 0
-- Certificate messages: 1
-- Certificate message body bytes: 1,589
-
-The result also identified:
-
-- 1 ClientHello
-- 1 ServerHello
-- 1 EncryptedExtensions
-- 1 Certificate
-- 1 CertificateVerify
-- 2 Finished
-- 2 NewSessionTicket entries
-
-The JSON evidence is at
-`reports/timing/stage5-classical-analysis.json`.
+The corrected four-model output is at
+`reports/timing/stage5-four-config-analysis.json`. The older
+`stage5-classical-analysis.json` is retained as historical output, but its
+`certificate_bytes` value is superseded because it did not isolate only
+Certificate handshake lengths.
 
 ## Limitations
 

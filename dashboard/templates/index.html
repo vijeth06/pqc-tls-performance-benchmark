@@ -246,11 +246,15 @@
                     if (state.running) {
                         document.getElementById('startBtn').disabled = true;
                         document.getElementById('startFullBtn').disabled = true;
-                        document.getElementById('stopBtn').disabled = false;
+                        document.getElementById('stopBtn').disabled =
+                            Boolean(state.stop_requested);
+                        document.getElementById('stopBtn').textContent =
+                            state.stop_requested ? 'Stopping…' : '■ Stop';
                     } else {
                         document.getElementById('startBtn').disabled = false;
                         document.getElementById('startFullBtn').disabled = false;
                         document.getElementById('stopBtn').disabled = true;
+                        document.getElementById('stopBtn').textContent = '■ Stop';
                     }
                 });
         }

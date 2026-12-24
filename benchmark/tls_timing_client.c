@@ -2,6 +2,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
@@ -23,6 +24,13 @@ typedef struct {
 } timing_result;
 
 static FILE *keylog_file = NULL;
+
+static void close_keylog_file(void) {
+    if (keylog_file != NULL) {
+        fclose(keylog_file);
+        keylog_file = NULL;
+    }
+}
 
 static void keylog_callback(const SSL *ssl, const char *line) {
     (void)ssl;
@@ -81,12 +89,29 @@ int main(int argc, char **argv) {
     clock_gettime(CLOCK_MONOTONIC, &process_start);
 
     if (keylog_path[0] != '\0') {
-        keylog_file = fopen(keylog_path, "a");
-        if (keylog_file == NULL) {
+        int keylog_fd = open(
+            keylog_path,
+            O_WRONLY | O_CREAT | O_EXCL,
+            S_IRUSR | S_IWUSR
+        );
+        if (keylog_fd < 0) {
             print_json_error("keylog", "Unable to open TLS key-log file");
             return 1;
         }
-        chmod(keylog_path, 0600);
+        if (fchmod(keylog_fd, S_IRUSR | S_IWUSR) != 0) {
+            close(keylog_fd);
+            unlink(keylog_path);
+            print_json_error("keylog", "Unable to restrict TLS key-log permissions");
+            return 1;
+        }
+        keylog_file = fdopen(keylog_fd, "w");
+        if (keylog_file == NULL) {
+            close(keylog_fd);
+            unlink(keylog_path);
+            print_json_error("keylog", "Unable to initialize TLS key-log file");
+            return 1;
+        }
+        atexit(close_keylog_file);
     }
 
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
@@ -190,9 +215,7 @@ int main(int argc, char **argv) {
         SSL_free(ssl);
         close(sock);
         SSL_CTX_free(ctx);
-        if (keylog_file != NULL) {
-            fclose(keylog_file);
-        }
+        close_keylog_file();
         return 1;
     }
     timing.tls_handshake_ms = elapsed_ms(handshake_start, handshake_end);
@@ -204,9 +227,7 @@ int main(int argc, char **argv) {
         SSL_free(ssl);
         close(sock);
         SSL_CTX_free(ctx);
-        if (keylog_file != NULL) {
-            fclose(keylog_file);
-        }
+        close_keylog_file();
         return 1;
     }
     char response[4096];
@@ -230,9 +251,7 @@ int main(int argc, char **argv) {
         SSL_free(ssl);
         close(sock);
         SSL_CTX_free(ctx);
-        if (keylog_file != NULL) {
-            fclose(keylog_file);
-        }
+        close_keylog_file();
         return 1;
     }
 
@@ -280,8 +299,6 @@ int main(int argc, char **argv) {
     SSL_free(ssl);
     close(sock);
     SSL_CTX_free(ctx);
-    if (keylog_file != NULL) {
-        fclose(keylog_file);
-    }
+    close_keylog_file();
     return 0;
 }

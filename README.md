@@ -56,6 +56,10 @@ python -m pip install -e ".[test]"
 # Network-emulation permission is intentionally not configured automatically.
 # The 600-run benchmark changes the WSL loopback qdisc; obtain administrator
 # approval and follow local least-privilege policy before granting tc access.
+
+# TLS key logging is disabled by default. Enable it only when decrypted
+# handshake analysis is specifically needed; logs are stored under WSL $HOME.
+export PQC_ENABLE_TLS_KEYLOG=1
 ```
 
 ### Running Tests (pytest)
@@ -216,6 +220,18 @@ Features:
 - Excel export
 - Historical results browsing
 - Configuration validation on startup (via config_validator.py)
+
+The wheel includes dashboard templates and static styles. Running benchmarks
+still requires the project runtime files, generated certificates, and the
+configured OpenSSL/OQS installation; use the checked-out project tree for
+benchmark execution.
+
+TLS key logging is disabled by default because key logs contain traffic
+secrets. To opt in for an analysis run, set `PQC_ENABLE_TLS_KEYLOG=1`; files
+are written under `~/.local/share/pqc-tls-study/keylogs/` with restrictive
+POSIX permissions. Custom key-log directories must also resolve inside the
+user's WSL home directory. Do not copy key logs into shared or source-control
+directories.
 
 ## Network Emulation
 

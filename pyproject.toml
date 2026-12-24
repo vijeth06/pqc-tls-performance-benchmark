@@ -19,6 +19,9 @@ test = ["pytest>=7.0.0"]
 [tool.setuptools]
 py-modules = ["config_validator"]
 
+[tool.setuptools.package-data]
+dashboard = ["templates/*.html", "static/css/*.css"]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["analysis*", "benchmark*", "dashboard*", "packet_analysis*", "scripts*"]

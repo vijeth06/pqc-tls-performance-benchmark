@@ -52,6 +52,7 @@ STATE_FILE = DATA_DIR / 'benchmark_state.json'
 PRIMARY_DATASET_NAME = 'exact_slhdsa_600_openssl_4_1_1'
 LATEST_DATASET_NAME = 'exact_slhdsa_600_openssl_4_1_1_timing_v3_20261223'
 active_benchmark_processes = set()
+active_benchmark_processes_lock = threading.Lock()
 selected_dataset_name = (
     LATEST_DATASET_NAME
     if (DATA_DIR / LATEST_DATASET_NAME / 'benchmark_results.csv').is_file()
@@ -163,6 +164,7 @@ def load_benchmark_state():
                     'start_time': None,
                     'errors': [],
                     'full_experiment': False,
+                    'stop_requested': False,
                 }
                 # Merge with defaults to ensure all keys exist
                 for key, value in default_state.items():
@@ -190,6 +192,7 @@ def compute_state_from_csv():
         'start_time': None,
         'errors': [],
         'full_experiment': False,
+        'stop_requested': False,
     }
     
     if not csv_path.exists():
@@ -512,6 +515,7 @@ def start_benchmark():
         'start_time': datetime.now().isoformat(),
         'errors': [],
         'full_experiment': full_experiment,
+        'stop_requested': False,
         'dataset_id': dataset_name,
     }
     save_benchmark_state(benchmark_state)
@@ -540,16 +544,87 @@ def start_benchmark():
 def stop_benchmark():
     """Stop benchmark execution."""
     global benchmark_state
-    for process in list(active_benchmark_processes):
-        if process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGINT)
-            except (AttributeError, ProcessLookupError):
-                process.terminate()
-    benchmark_state['running'] = False
+    with active_benchmark_processes_lock:
+        if not benchmark_state.get('running', False):
+            return jsonify({
+                'success': False,
+                'error': 'No benchmark is currently running',
+            }), 409
+        benchmark_state['stop_requested'] = True
+        processes = list(active_benchmark_processes)
     benchmark_state['interrupted'] = True
     save_benchmark_state(benchmark_state)
-    return jsonify({'success': True, 'message': 'Benchmark stop requested'})
+    failed_processes = [
+        process.pid
+        for process in processes
+        if not _stop_benchmark_process_group(process)
+    ]
+    if failed_processes:
+        message = (
+            "Stop was requested, but process groups did not exit after "
+            f"SIGINT/SIGTERM/SIGKILL: {failed_processes}"
+        )
+        benchmark_state['errors'].append(message)
+        save_benchmark_state(benchmark_state)
+        return jsonify({'success': False, 'error': message}), 500
+    return jsonify({
+        'success': True,
+        'message': 'Stop requested; benchmark cleanup is in progress',
+    })
+
+
+def _process_group_exists(process):
+    if not hasattr(os, 'killpg'):
+        return process.poll() is None
+    try:
+        os.killpg(process.pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _signal_process_group(process, stop_signal):
+    if process.poll() is not None and not _process_group_exists(process):
+        return
+    if hasattr(os, 'killpg'):
+        try:
+            os.killpg(process.pid, stop_signal)
+            return
+        except ProcessLookupError:
+            return
+    if os.name == 'nt':
+        if process.poll() is None:
+            if stop_signal == signal.SIGKILL:
+                process.kill()
+            else:
+                process.terminate()
+        return
+    if process.poll() is None:
+        process.send_signal(stop_signal)
+
+
+def _wait_for_process_group(process, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        process.poll()
+        if not _process_group_exists(process):
+            return True
+        time.sleep(0.05)
+    process.poll()
+    return not _process_group_exists(process)
+
+
+def _stop_benchmark_process_group(process):
+    _signal_process_group(process, signal.SIGINT)
+    if _wait_for_process_group(process, 5):
+        return True
+    _signal_process_group(process, signal.SIGTERM)
+    if _wait_for_process_group(process, 2):
+        return True
+    _signal_process_group(process, signal.SIGKILL)
+    return _wait_for_process_group(process, 2)
 
 def run_benchmark_thread(
     config_name,
@@ -637,7 +712,10 @@ def run_benchmark_thread(
             try:
                 for config in test_configs:
                     for rep in range(1, repetitions + 1):
-                        if not benchmark_state['running']:
+                        if (
+                            not benchmark_state['running']
+                            or benchmark_state.get('stop_requested', False)
+                        ):
                             break
 
                         benchmark_state['current_config'] = config
@@ -653,17 +731,26 @@ def run_benchmark_thread(
                             dataset_name,
                             packet_loss if packet_loss >= 0 else None,
                         )
+                        if success is None:
+                            benchmark_state['current_run'] -= 1
+                            break
                         if success:
                             benchmark_state['successful'] += 1
                         else:
                             benchmark_state['failed'] += 1
                         save_benchmark_state(benchmark_state)
-                    if not benchmark_state['running']:
+                    if (
+                        not benchmark_state['running']
+                        or benchmark_state.get('stop_requested', False)
+                    ):
                         break
             finally:
                 restore_netem('lo')
                 netem_active = False
-            if not benchmark_state['running']:
+            if (
+                not benchmark_state['running']
+                or benchmark_state.get('stop_requested', False)
+            ):
                 break
     except Exception as e:
         benchmark_state['errors'].append(f"Benchmark error: {str(e)}")
@@ -713,23 +800,30 @@ def run_single_test(
             'PQC_OPENSSL_LIB': str(OPENSSL_LIB),
             'PQC_OQS_LIB': OQS_LIB,
         })
-        process = subprocess.Popen(
-            command,
-            env=child_env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            cwd=str(BASE_DIR),
-            start_new_session=True,
-        )
-        active_benchmark_processes.add(process)
+        with active_benchmark_processes_lock:
+            if benchmark_state.get('stop_requested', False):
+                return None
+            process = subprocess.Popen(
+                command,
+                env=child_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=str(BASE_DIR),
+                start_new_session=True,
+            )
+            active_benchmark_processes.add(process)
         try:
             stdout, stderr = process.communicate(timeout=90)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
+            if not _stop_benchmark_process_group(process):
+                raise RuntimeError(
+                    f"Benchmark subprocess group did not stop after timeout: {process.pid}"
+                )
             stdout, stderr = process.communicate(timeout=10)
         finally:
-            active_benchmark_processes.discard(process)
+            with active_benchmark_processes_lock:
+                active_benchmark_processes.discard(process)
         result = subprocess.CompletedProcess(
             command,
             process.returncode,

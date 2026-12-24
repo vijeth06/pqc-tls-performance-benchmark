@@ -29,6 +29,7 @@ def _fresh_state():
         "start_time": None,
         "errors": [],
         "full_experiment": False,
+        "stop_requested": False,
     }
 
 
@@ -179,15 +180,129 @@ def test_stop_benchmark_requests_process_termination(monkeypatch):
 
     process = ActiveProcess()
     monkeypatch.setattr(dashboard, "active_benchmark_processes", {process})
-    monkeypatch.setattr(dashboard.os, "killpg", lambda pid, sig: setattr(process, "signalled", (pid, sig)))
-    monkeypatch.setattr(dashboard, "benchmark_state", _fresh_state())
+    stopped = []
+    monkeypatch.setattr(
+        dashboard,
+        "_stop_benchmark_process_group",
+        lambda candidate: stopped.append(candidate) or True,
+    )
+    state = _fresh_state()
+    state["running"] = True
+    monkeypatch.setattr(dashboard, "benchmark_state", state)
     monkeypatch.setattr(dashboard, "save_benchmark_state", lambda state: None)
 
     response = dashboard.app.test_client().post("/api/stop_benchmark")
 
     assert response.json["success"] is True
-    assert process.signalled == (12345, dashboard.signal.SIGINT)
+    assert stopped == [process]
     assert dashboard.benchmark_state["interrupted"] is True
+    assert dashboard.benchmark_state["stop_requested"] is True
+    assert dashboard.benchmark_state["running"] is True
+
+
+def test_stop_benchmark_process_group_terminates_children():
+    if not hasattr(dashboard.os, "killpg"):
+        pytest.skip("Process-group signaling is available on POSIX only")
+
+    process = dashboard.subprocess.Popen(
+        ["bash", "-c", "sleep 30 & wait"],
+        start_new_session=True,
+        stdout=dashboard.subprocess.DEVNULL,
+        stderr=dashboard.subprocess.DEVNULL,
+    )
+
+    assert dashboard._stop_benchmark_process_group(process) is True
+    assert process.poll() is not None
+    with pytest.raises(ProcessLookupError):
+        dashboard.os.killpg(process.pid, 0)
+
+
+def test_windows_process_stop_uses_terminate_fallback(monkeypatch):
+    class ActiveProcess:
+        pid = 12345
+
+        def __init__(self):
+            self.terminated = False
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            self.terminated = True
+
+    process = ActiveProcess()
+    monkeypatch.setattr(dashboard.os, "name", "nt")
+    monkeypatch.delattr(dashboard.os, "killpg")
+
+    dashboard._signal_process_group(process, dashboard.signal.SIGINT)
+
+    assert process.terminated is True
+
+
+def test_cancelled_benchmark_does_not_spawn_next_case(monkeypatch):
+    monkeypatch.setattr(
+        dashboard,
+        "benchmark_state",
+        {**_fresh_state(), "stop_requested": True},
+    )
+    monkeypatch.setattr(
+        dashboard.subprocess,
+        "Popen",
+        lambda *args, **kwargs: pytest.fail("cancelled run must not start a child"),
+    )
+
+    assert dashboard.run_single_test("code_based", "clean_lan", 1, "cancelled") is None
+
+
+@pytest.mark.skipif(dashboard.os.name != "posix", reason="Uses POSIX process groups")
+def test_dashboard_stop_route_cancels_active_worker_and_restores_network(
+    tmp_path, monkeypatch
+):
+    ready = dashboard.threading.Event()
+    restored = []
+    original_popen = dashboard.subprocess.Popen
+    state = _fresh_state()
+    state["running"] = True
+    monkeypatch.setattr(dashboard, "benchmark_state", state)
+    monkeypatch.setattr(dashboard, "active_benchmark_processes", set())
+    monkeypatch.setattr(dashboard, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(dashboard, "preflight", lambda interface: "OpenSSL test")
+    monkeypatch.setattr(dashboard, "apply_netem", lambda interface, profile: None)
+    monkeypatch.setattr(
+        dashboard, "restore_netem", lambda interface: restored.append(interface)
+    )
+    monkeypatch.setattr(dashboard, "save_benchmark_state", lambda current: None)
+
+    def fake_popen(command, **kwargs):
+        process = original_popen(
+            ["bash", "-c", "sleep 30 & wait"],
+            env=kwargs["env"],
+            stdout=kwargs["stdout"],
+            stderr=kwargs["stderr"],
+            text=kwargs["text"],
+            cwd=kwargs["cwd"],
+            start_new_session=True,
+        )
+        ready.set()
+        return process
+
+    monkeypatch.setattr(dashboard.subprocess, "Popen", fake_popen)
+    worker = dashboard.threading.Thread(
+        target=dashboard.run_benchmark_thread,
+        args=("code_based", "clean_lan", 1, False, -1, "cancelled-live"),
+    )
+    worker.start()
+    assert ready.wait(timeout=5)
+
+    response = dashboard.app.test_client().post("/api/stop_benchmark")
+    worker.join(timeout=10)
+
+    assert response.status_code == 200
+    assert response.json["success"] is True
+    assert not worker.is_alive()
+    assert dashboard.benchmark_state["running"] is False
+    assert dashboard.benchmark_state["interrupted"] is True
+    assert restored == ["lo"]
 
 
 def test_dashboard_uses_ephemeral_secret_and_disables_debug_by_default():

@@ -62,24 +62,28 @@ def handshake_analysis(pcap: Path, keylog: Optional[Path]) -> Dict[str, object]:
     if keylog is None:
         return {
             "handshake_status": "keylog_not_provided",
-            "handshake_packet_count": None,
-            "handshake_tcp_payload_bytes": None,
-            "handshake_frame_bytes": None,
-            "handshake_retransmissions": None,
+            "handshake_bearing_tcp_frame_count": None,
+            "handshake_bearing_tcp_payload_bytes": None,
+            "handshake_bearing_frame_bytes": None,
+            "handshake_bearing_retransmissions": None,
             "message_types": {},
             "certificate_messages": None,
-            "certificate_bytes": None,
+            "certificate_message_body_bytes": None,
+            "certificate_list_bytes": None,
+            "certificate_der_bytes": None,
         }
     if not keylog.is_file():
         return {
             "handshake_status": "keylog_missing",
-            "handshake_packet_count": None,
-            "handshake_tcp_payload_bytes": None,
-            "handshake_frame_bytes": None,
-            "handshake_retransmissions": None,
+            "handshake_bearing_tcp_frame_count": None,
+            "handshake_bearing_tcp_payload_bytes": None,
+            "handshake_bearing_frame_bytes": None,
+            "handshake_bearing_retransmissions": None,
             "message_types": {},
             "certificate_messages": None,
-            "certificate_bytes": None,
+            "certificate_message_body_bytes": None,
+            "certificate_list_bytes": None,
+            "certificate_der_bytes": None,
         }
 
     result = run_tshark(
@@ -92,9 +96,6 @@ def handshake_analysis(pcap: Path, keylog: Optional[Path]) -> Dict[str, object]:
             "-e", "frame.len",
             "-e", "tcp.len",
             "-e", "tcp.analysis.retransmission",
-            "-e", "tcp.stream",
-            "-e", "tcp.seq",
-            "-e", "tls.record.length",
             "-e", "tls.handshake.type",
             "-e", "tls.handshake.length",
             "-e", "tls.handshake.certificates_length",
@@ -105,13 +106,15 @@ def handshake_analysis(pcap: Path, keylog: Optional[Path]) -> Dict[str, object]:
         return {
             "handshake_status": "tshark_error",
             "handshake_error": result.stderr.strip(),
-            "handshake_packet_count": None,
-            "handshake_tcp_payload_bytes": None,
-            "handshake_frame_bytes": None,
-            "handshake_retransmissions": None,
+            "handshake_bearing_tcp_frame_count": None,
+            "handshake_bearing_tcp_payload_bytes": None,
+            "handshake_bearing_frame_bytes": None,
+            "handshake_bearing_retransmissions": None,
             "message_types": {},
             "certificate_messages": None,
-            "certificate_bytes": None,
+            "certificate_message_body_bytes": None,
+            "certificate_list_bytes": None,
+            "certificate_der_bytes": None,
         }
 
     names = {
@@ -130,11 +133,15 @@ def handshake_analysis(pcap: Path, keylog: Optional[Path]) -> Dict[str, object]:
     frame_bytes = 0
     retransmissions = 0
     certificate_messages = 0
-    certificate_bytes = 0
+    certificate_message_body_bytes = 0
+    certificate_list_bytes = 0
+    certificate_der_bytes = 0
+    protected_handshake_types = {"4", "8", "11", "13", "15", "20"}
+    protected_handshake_seen = False
 
     for line in result.stdout.splitlines():
         fields = line.split("\t")
-        fields.extend([""] * (11 - len(fields)))
+        fields.extend([""] * (8 - len(fields)))
         frame_number = fields[0]
         if not frame_number:
             continue
@@ -145,26 +152,44 @@ def handshake_analysis(pcap: Path, keylog: Optional[Path]) -> Dict[str, object]:
             tcp_payload_bytes += int(fields[2])
         if fields[3] == "1":
             retransmissions += 1
-        types = [item for item in fields[7].split(",") if item]
-        for handshake_type in types:
+        types = [item for item in fields[4].split(",") if item]
+        lengths = [item for item in fields[5].split(",") if item]
+        for index, handshake_type in enumerate(types):
             name = names.get(handshake_type, f"Unknown-{handshake_type}")
             message_types[name] = message_types.get(name, 0) + 1
+            if handshake_type in protected_handshake_types:
+                protected_handshake_seen = True
             if handshake_type == "11":
                 certificate_messages += 1
-                for size in fields[8].split(","):
+                if index < len(lengths):
+                    certificate_message_body_bytes += int(lengths[index])
+                for size in fields[6].split(","):
                     if size:
-                        certificate_bytes += int(size)
+                        certificate_list_bytes += int(size)
+                for size in fields[7].split(","):
+                    if size:
+                        certificate_der_bytes += int(size)
 
-    status = "decrypted" if message_types else "undecryptable"
+    status = (
+        "decrypted"
+        if protected_handshake_seen
+        else "undecryptable"
+    )
     return {
         "handshake_status": status,
-        "handshake_packet_count": len(frames) if message_types else 0,
-        "handshake_tcp_payload_bytes": tcp_payload_bytes if message_types else 0,
-        "handshake_frame_bytes": frame_bytes if message_types else 0,
-        "handshake_retransmissions": retransmissions if message_types else 0,
+        "handshake_bearing_tcp_frame_count": len(frames) if message_types else 0,
+        "handshake_bearing_tcp_payload_bytes": (
+            tcp_payload_bytes if message_types else 0
+        ),
+        "handshake_bearing_frame_bytes": frame_bytes if message_types else 0,
+        "handshake_bearing_retransmissions": retransmissions if message_types else 0,
         "message_types": message_types,
         "certificate_messages": certificate_messages if message_types else 0,
-        "certificate_bytes": certificate_bytes if message_types else 0,
+        "certificate_message_body_bytes": (
+            certificate_message_body_bytes if message_types else 0
+        ),
+        "certificate_list_bytes": certificate_list_bytes if message_types else 0,
+        "certificate_der_bytes": certificate_der_bytes if message_types else 0,
     }
 
 

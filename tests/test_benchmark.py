@@ -21,6 +21,7 @@ from benchmark.single_test_runner import (
     get_cert_paths,
     get_certificate_chain_size,
     get_dataset_dir,
+    get_tls_keylog_path,
     run_single_test,
     save_result,
     _analyze_pcap,
@@ -180,10 +181,71 @@ def test_handshake_analysis_marks_missing_keylog_without_inventing_metrics(
     result = handshake_analysis(pcap, tmp_path / "missing.keylog")
 
     assert result["handshake_status"] == "keylog_missing"
-    assert result["handshake_packet_count"] is None
+    assert result["handshake_bearing_tcp_frame_count"] is None
     assert result["certificate_messages"] is None
 
 
+def test_handshake_analysis_does_not_treat_visible_hellos_as_decrypted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pcap = tmp_path / "capture.pcap"
+    keylog = tmp_path / "capture.keylog"
+    pcap.write_bytes(b"capture")
+    keylog.write_text("test key log")
+
+    def fake_run(pcap_arg, command_args):
+        return subprocess.CompletedProcess(
+            ["tshark", "-r", str(pcap_arg), *command_args],
+            0,
+            stdout=(
+                "4\t150\t100\t\t1\t120\t\t\n"
+                "6\t200\t150\t\t2\t118\t\t\n"
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr("scripts.analyze_capture.run_tshark", fake_run)
+
+    result = handshake_analysis(pcap, keylog)
+
+    assert result["handshake_status"] == "undecryptable"
+    assert result["message_types"] == {"ClientHello": 1, "ServerHello": 1}
+    assert result["handshake_bearing_tcp_frame_count"] == 2
+    assert result["certificate_messages"] == 0
+
+
+def test_handshake_analysis_counts_only_certificate_handshake_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pcap = tmp_path / "capture.pcap"
+    keylog = tmp_path / "capture.keylog"
+    pcap.write_bytes(b"capture")
+    keylog.write_text("test key log")
+
+    def fake_run(pcap_arg, command_args):
+        return subprocess.CompletedProcess(
+            ["tshark", "-r", str(pcap_arg), *command_args],
+            0,
+            stdout=(
+                "6\t1500\t1400\t\t"
+                "2,8,11,15,20\t118,2,933,75,48\t929\t472,447\n"
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr("scripts.analyze_capture.run_tshark", fake_run)
+
+    result = handshake_analysis(pcap, keylog)
+
+    assert result["handshake_status"] == "decrypted"
+    assert result["message_types"]["Certificate"] == 1
+    assert result["certificate_messages"] == 1
+    assert result["certificate_message_body_bytes"] == 933
+    assert result["certificate_list_bytes"] == 929
+    assert result["certificate_der_bytes"] == 919
+
+
+@pytest.mark.skipif(os.name != "posix", reason="TLS key logging requires POSIX")
 def test_run_timing_client_parses_separate_timings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -213,7 +275,12 @@ def test_run_timing_client_parses_separate_timings(
         )
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    keylog = tmp_path / "keylogs" / "classical.keylog"
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PQC_ENABLE_TLS_KEYLOG", "1")
+    keylog = get_tls_keylog_path("dataset", "classical")
 
     result = run_timing_client(
         "classical",
@@ -229,6 +296,26 @@ def test_run_timing_client_parses_separate_timings(
     assert result["application_transaction_ms"] == 0.56
     assert result["total_process_ms"] == 20.78
     assert result["negotiated_tls_group"] == "X25519"
+    assert keylog is not None
+    assert (keylog.parent.stat().st_mode & 0o777) == 0o700
+
+
+def test_tls_key_logging_is_disabled_by_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("PQC_ENABLE_TLS_KEYLOG", raising=False)
+
+    assert get_tls_keylog_path("dataset", "classical") is None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="TLS key logging requires POSIX")
+def test_tls_key_logs_reject_storage_outside_private_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PQC_ENABLE_TLS_KEYLOG", "1")
+    monkeypatch.setenv("PQC_TLS_KEYLOG_DIR", str(tmp_path / "outside"))
+
+    with pytest.raises(ValueError, match="under the user's home directory"):
+        get_tls_keylog_path("dataset", "classical")
 
 
 def test_analyze_pcap_rechecks_hellos_when_tcp_order_analysis_hides_server_hello(

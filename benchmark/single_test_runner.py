@@ -13,6 +13,7 @@ import json
 import os
 import selectors
 import signal
+import stat
 import subprocess
 import time
 from datetime import datetime
@@ -81,6 +82,46 @@ def get_certificate_chain_size(config_name: str, base: Path) -> int:
     return sum(path.stat().st_size for path in paths if path.exists())
 
 
+def _secure_private_directory(directory: Path) -> Path:
+    if os.name != "posix":
+        raise RuntimeError("TLS key logging requires a POSIX private filesystem")
+    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+    directory.chmod(0o700)
+    if stat.S_IMODE(directory.stat().st_mode) != 0o700:
+        raise PermissionError(f"Unable to restrict TLS key-log directory: {directory}")
+    return directory.resolve()
+
+
+def get_tls_keylog_path(dataset: str, run_id: str) -> Optional[Path]:
+    """Return a private WSL-home key-log path only when explicitly enabled."""
+    setting = os.environ.get("PQC_ENABLE_TLS_KEYLOG", "0")
+    if setting not in {"0", "1"}:
+        raise ValueError("PQC_ENABLE_TLS_KEYLOG must be 0 or 1")
+    if setting == "0":
+        return None
+    if os.name != "posix":
+        raise RuntimeError("TLS key logging is supported only on POSIX")
+    if Path(dataset).name != dataset or Path(run_id).name != run_id:
+        raise ValueError("dataset and run_id must be single path components")
+
+    home = Path.home().resolve()
+    configured_root = Path(
+        os.environ.get(
+            "PQC_TLS_KEYLOG_DIR",
+            str(home / ".local" / "share" / "pqc-tls-study" / "keylogs"),
+        )
+    ).expanduser()
+    root_candidate = configured_root.resolve()
+    if root_candidate == home or home not in root_candidate.parents:
+        raise ValueError("TLS key logs must be stored under the user's home directory")
+    root = _secure_private_directory(root_candidate)
+    dataset_candidate = (root / dataset).resolve()
+    if root not in dataset_candidate.parents:
+        raise ValueError("TLS key-log dataset directory must remain under its root")
+    dataset_dir = _secure_private_directory(dataset_candidate)
+    return dataset_dir / f"{run_id}.keylog"
+
+
 TIMING_CLIENT_SOURCE = PROJECT_ROOT / "benchmark" / "tls_timing_client.c"
 TIMING_CLIENT_BINARY = PROJECT_ROOT / "benchmark" / "build" / "tls_timing_client"
 
@@ -116,12 +157,19 @@ def run_timing_client(
     host: str,
     ca_file: str,
     tls_group: str,
-    keylog_file: Path,
+    keylog_file: Optional[Path] = None,
 ) -> Dict[str, Any]:
     timing_client = ensure_timing_client()
-    keylog_file.parent.mkdir(parents=True, exist_ok=True)
-    if keylog_file.exists():
-        raise FileExistsError(f"Refusing to overwrite key-log file: {keylog_file}")
+    keylog_path = ""
+    if keylog_file is not None:
+        home = Path.home().resolve()
+        keylog_candidate = keylog_file.parent.resolve()
+        if home not in keylog_candidate.parents:
+            raise ValueError("TLS key logs must be stored under the user's home directory")
+        keylog_dir = _secure_private_directory(keylog_candidate)
+        if keylog_file.exists():
+            raise FileExistsError(f"Refusing to overwrite key-log file: {keylog_file}")
+        keylog_path = str(keylog_file)
     env = os.environ.copy()
     env["LD_LIBRARY_PATH"] = os.pathsep.join(
         [str(OPENSSL_LIB), str(OQS_LIB), env.get("LD_LIBRARY_PATH", "")]
@@ -138,7 +186,7 @@ def run_timing_client(
             ca_file,
             host,
             tls_group,
-            str(keylog_file),
+            keylog_path,
             "GET / HTTP/1.0\r\n\r\n",
         ],
         env=env,
@@ -146,11 +194,10 @@ def run_timing_client(
         text=True,
         timeout=30,
     )
-    if keylog_file.exists():
-        try:
-            keylog_file.chmod(0o600)
-        except OSError:
-            pass
+    if keylog_file is not None and keylog_file.exists():
+        keylog_file.chmod(0o600)
+        if stat.S_IMODE(keylog_file.stat().st_mode) != 0o600:
+            raise PermissionError(f"Unable to restrict TLS key-log file: {keylog_file}")
     try:
         measured = json.loads(proc.stdout.strip())
     except json.JSONDecodeError:
@@ -265,6 +312,10 @@ def run_single_test(
     server_proc = None
     capture_proc = None
     try:
+        keylog_file = get_tls_keylog_path(dataset, run_id)
+        if keylog_file is not None:
+            result["keylog_file"] = str(keylog_file)
+
         if Path(pcap_file).exists():
             raise FileExistsError(
                 f"Refusing to overwrite an existing capture: {pcap_file}"
@@ -363,9 +414,6 @@ def run_single_test(
             raise RuntimeError(f"Unexpected tshark startup status: {startup_line.strip()}")
         time.sleep(1)
 
-        keylog_dir = dataset_dir / "keylogs"
-        keylog_file = keylog_dir / f"{run_id}.keylog"
-        result["keylog_file"] = str(keylog_file)
         try:
             measured = run_timing_client(
                 config_name=config_name,
